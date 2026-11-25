@@ -1,0 +1,646 @@
+import React, { useEffect, useState } from "react";
+import ReactDOM from "react-dom/client";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type {
+  AppSettings,
+  ConnectionStatus,
+  InitialStatePayload,
+  LyricsPayload,
+  PlaybackStateEvent,
+  QrConnectInfo,
+  SourceApp,
+  ThemeMode,
+} from "./types";
+import "./settings.css";
+
+const DEFAULT_SETTINGS: AppSettings = {
+  ws_port: 27149,
+  font_size: 32,
+  translation_font_size: 20,
+  opacity: 0.95,
+  show_translation: true,
+  karaoke_enabled: true,
+  show_track_info: true,
+  theme_mode: "system",
+  locked: false,
+  overlay_visible: true,
+  lyric_offset_ms: 0,
+  text_color: "#FFFFFF",
+  accent_color: "#38BDF8",
+  overlay_bg_color: "#0F172A",
+  overlay_bg_opacity: 0,
+  window_x: null,
+  window_y: null,
+  window_width: null,
+  window_height: null,
+};
+
+const DEFAULT_CONNECTION: ConnectionStatus = {
+  listening_port: 27149,
+  local_ips: [],
+  connected_clients: 0,
+  last_device_name: null,
+  ws_running: false,
+  mdns_running: false,
+  mdns_service_name: null,
+  bt_running: false,
+  bt_service_uuid: "",
+  bt_error: null,
+};
+
+const EMPTY_LYRICS: LyricsPayload = {
+  track_key: "",
+  matched_source: null,
+  matched_title: null,
+  matched_artist: null,
+  lines: [],
+  has_translation: false,
+  is_word_by_word: false,
+  status: "idle",
+  error: null,
+};
+
+function formatDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return `${min}:${sec.toString().padStart(2, "0")}`;
+}
+
+function sourceLabel(source: SourceApp | null | undefined): string {
+  switch (source) {
+    case "qqmusic":
+      return "QQ 音乐";
+    case "netease":
+      return "网易云音乐";
+    case "other":
+      return "其他播放器";
+    default:
+      return "未匹配";
+  }
+}
+
+function SettingsApp() {
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [connection, setConnection] = useState<ConnectionStatus>(DEFAULT_CONNECTION);
+  const [playback, setPlayback] = useState<PlaybackStateEvent | null>(null);
+  const [lyrics, setLyrics] = useState<LyricsPayload>(EMPTY_LYRICS);
+  const [copiedText, setCopiedText] = useState<string | null>(null);
+  const [selectedIp, setSelectedIp] = useState<string | null>(null);
+  const [qrInfo, setQrInfo] = useState<QrConnectInfo | null>(null);
+
+  const [demoSource, setDemoSource] = useState<SourceApp>("qqmusic");
+  const [demoTitle, setDemoTitle] = useState("晴天");
+  const [demoArtist, setDemoArtist] = useState("周杰伦");
+  const [demoDurationSec, setDemoDurationSec] = useState("269");
+
+  useEffect(() => {
+    let mounted = true;
+    const unlisteners: Array<() => void> = [];
+
+    const setup = async () => {
+      try {
+        const init = await invoke<InitialStatePayload>("get_initial_state");
+        if (!mounted) return;
+        setSettings(init.settings);
+        setConnection(init.connection);
+        setPlayback(init.playback);
+        setLyrics(init.lyrics);
+      } catch (err) {
+        console.error("Failed to load initial state:", err);
+      }
+
+      const u1 = await listen<AppSettings>("settings-updated", (e) => {
+        setSettings(e.payload);
+      });
+      const u2 = await listen<ConnectionStatus>("connection-updated", (e) => {
+        setConnection(e.payload);
+      });
+      const u3 = await listen<PlaybackStateEvent | null>("playback-updated", (e) => {
+        setPlayback(e.payload);
+      });
+      const u4 = await listen<LyricsPayload>("lyrics-updated", (e) => {
+        setLyrics(e.payload);
+      });
+
+      if (!mounted) {
+        u1();
+        u2();
+        u3();
+        u4();
+        return;
+      }
+      unlisteners.push(u1, u2, u3, u4);
+    };
+
+    void setup();
+    return () => {
+      mounted = false;
+      unlisteners.forEach((fn) => fn());
+    };
+  }, []);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const syncDomTheme = () => {
+      const resolved =
+        settings.theme_mode === "system"
+          ? mq.matches
+            ? "dark"
+            : "light"
+          : settings.theme_mode;
+      document.documentElement.setAttribute("data-theme", resolved);
+    };
+    syncDomTheme();
+    mq.addEventListener("change", syncDomTheme);
+    return () => mq.removeEventListener("change", syncDomTheme);
+  }, [settings.theme_mode]);
+
+  useEffect(() => {
+    const activeIp =
+      selectedIp && connection.local_ips.includes(selectedIp)
+        ? selectedIp
+        : connection.local_ips[0] ?? null;
+    if (activeIp !== selectedIp) {
+      setSelectedIp(activeIp);
+    }
+    let cancelled = false;
+    void invoke<QrConnectInfo>("get_connect_qr", { host: activeIp })
+      .then((info) => {
+        if (!cancelled) setQrInfo(info);
+      })
+      .catch((err) => {
+        console.error("Failed to generate QR info:", err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [connection.local_ips, connection.listening_port, selectedIp]);
+
+  const updateSettings = async (patch: Partial<AppSettings>) => {
+    const next = { ...settings, ...patch };
+    setSettings(next);
+    try {
+      await invoke("update_settings", { settings: next });
+    } catch (err) {
+      console.error("Failed to save settings:", err);
+    }
+  };
+
+  const copyText = async (label: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedText(label);
+      setTimeout(() => setCopiedText(null), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const runDemo = async (source: SourceApp, title: string, artist: string, durationSec: number) => {
+    setDemoSource(source);
+    setDemoTitle(title);
+    setDemoArtist(artist);
+    setDemoDurationSec(String(durationSec));
+    try {
+      await invoke("simulate_playback", {
+        source,
+        title,
+        artist,
+        durationMs: Math.max(0, Math.round(durationSec * 1000)),
+      });
+    } catch (err) {
+      console.error("Failed to simulate playback:", err);
+    }
+  };
+
+  const adbCommand = `adb reverse tcp:${connection.listening_port} tcp:${connection.listening_port}`;
+
+  return (
+    <div className="settings-page">
+      <header className="page-header">
+        <div>
+          <h1>Lyrics Hover 设置</h1>
+          <p className="subtitle">Windows 桌面悬浮歌词 · WebSocket 同步与外观配置</p>
+        </div>
+        <span className={`badge ${connection.connected_clients > 0 ? "online" : "idle"}`}>
+          {connection.connected_clients > 0
+            ? `已连接 (${connection.connected_clients})`
+            : connection.ws_running
+              ? "等待连接"
+              : "服务未启动"}
+        </span>
+      </header>
+
+      <section className="card">
+        <h2>连接状态与手机配对</h2>
+        <div className="kv-row">
+          <span>WebSocket 端口</span>
+          <code>{connection.listening_port}</code>
+        </div>
+        <div className="kv-row">
+          <span>局域网自动发现 (mDNS)</span>
+          <span className={connection.mdns_running ? "status-ok" : "muted"}>
+            {connection.mdns_running
+              ? `广播中 · ${connection.mdns_service_name ?? "_lyricshover._tcp"}`
+              : "未开启"}
+          </span>
+        </div>
+        <div className="kv-row">
+          <span>蓝牙 RFCOMM 服务端</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span className={connection.bt_running ? "status-ok" : "muted"}>
+              {connection.bt_running
+                ? "监听中（已配对设备可直连）"
+                : connection.bt_error ?? "未开启"}
+            </span>
+            <button
+              className="btn-small"
+              onClick={() => void invoke("restart_bt_server")}
+            >
+              重新检测
+            </button>
+          </div>
+        </div>
+        <div className="kv-row">
+          <span>最近连接设备</span>
+          <span>{connection.last_device_name ?? "暂无"}</span>
+        </div>
+
+        <div className="qr-panel">
+          <div className="qr-box">
+            {qrInfo ? (
+              <img
+                src={`data:image/svg+xml;utf8,${encodeURIComponent(qrInfo.svg)}`}
+                alt="扫码连接二维码"
+              />
+            ) : (
+              <div className="muted">生成中...</div>
+            )}
+          </div>
+          <div className="qr-details">
+            <div className="row-title">手机端“扫码连接”或通过 mDNS 一键发现</div>
+            <div className="row-desc">
+              Android 端点击「扫码连接」直接扫描左侧二维码，或在同局域网下等待自动发现列表出现本机。
+            </div>
+            {connection.local_ips.length > 0 ? (
+              <div className="ip-chips">
+                {connection.local_ips.map((ip) => (
+                  <button
+                    key={ip}
+                    className={`ip-chip ${qrInfo?.host === ip ? "active" : ""}`}
+                    onClick={() => setSelectedIp(ip)}
+                  >
+                    {ip}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="muted">未检测到局域网 IPv4，可使用下方 USB adb reverse</div>
+            )}
+            {qrInfo ? (
+              <div className="copy-row" style={{ marginBottom: 0 }}>
+                <code>{`ws://${qrInfo.host}:${qrInfo.port}/ws`}</code>
+                <button
+                  className="btn-small"
+                  onClick={() => void copyText(qrInfo.host, qrInfo.host)}
+                >
+                  {copiedText === qrInfo.host ? "已复制 IP" : "复制 IP"}
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="ip-list">
+          <div className="field-label">USB 调试直连命令（手机端填 127.0.0.1）</div>
+          <div className="copy-row">
+            <code>{adbCommand}</code>
+            <button className="btn-small" onClick={() => void copyText("adb", adbCommand)}>
+              {copiedText === "adb" ? "已复制" : "复制"}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>悬浮窗外观与交互</h2>
+
+        <label className="toggle-row">
+          <div>
+            <div className="row-title">锁定悬浮窗（鼠标穿透）</div>
+            <div className="row-desc">锁定后鼠标点击穿透到底层窗口，可通过系统托盘解锁</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.locked}
+            onChange={(e) => void invoke("set_locked", { locked: e.target.checked })}
+          />
+        </label>
+
+        <label className="toggle-row">
+          <div>
+            <div className="row-title">显示悬浮窗</div>
+            <div className="row-desc">控制桌面歌词悬浮窗是否可见</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.overlay_visible}
+            onChange={(e) => void updateSettings({ overlay_visible: e.target.checked })}
+          />
+        </label>
+
+        <label className="toggle-row">
+          <div>
+            <div className="row-title">显示翻译歌词</div>
+            <div className="row-desc">优先展示歌曲匹配的中文翻译</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.show_translation}
+            onChange={(e) => void updateSettings({ show_translation: e.target.checked })}
+          />
+        </label>
+
+        <label className="toggle-row">
+          <div>
+            <div className="row-title">逐字卡拉OK高亮（QRC / YRC）</div>
+            <div className="row-desc">QQ 音乐与网易云支持逐字进度渐变高亮，无逐字数据时自动回退逐行</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.karaoke_enabled}
+            onChange={(e) => void updateSettings({ karaoke_enabled: e.target.checked })}
+          />
+        </label>
+
+        <label className="toggle-row">
+          <div>
+            <div className="row-title">悬浮窗显示曲名 / 歌手</div>
+            <div className="row-desc">在歌词上方显示当前播放的曲名与歌手信息</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.show_track_info}
+            onChange={(e) => void updateSettings({ show_track_info: e.target.checked })}
+          />
+        </label>
+
+        <div className="kv-row">
+          <div>
+            <div className="row-title">黑白背景主题</div>
+            <div className="row-desc">默认跟随 Windows 系统浅色 / 深色模式</div>
+          </div>
+          <div className="theme-chips">
+            {(
+              [
+                ["system", "跟随系统"],
+                ["light", "浅色"],
+                ["dark", "深色"],
+              ] as Array<[ThemeMode, string]>
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                className={`ip-chip ${settings.theme_mode === mode ? "active" : ""}`}
+                onClick={() => void updateSettings({ theme_mode: mode })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="slider-row">
+          <div className="slider-head">
+            <span>主歌词字号</span>
+            <span>{settings.font_size} px</span>
+          </div>
+          <input
+            type="range"
+            min={16}
+            max={64}
+            step={1}
+            value={settings.font_size}
+            onChange={(e) => void updateSettings({ font_size: Number(e.target.value) })}
+          />
+        </div>
+
+        <div className="slider-row">
+          <div className="slider-head">
+            <span>翻译字号</span>
+            <span>{settings.translation_font_size} px</span>
+          </div>
+          <input
+            type="range"
+            min={12}
+            max={40}
+            step={1}
+            value={settings.translation_font_size}
+            onChange={(e) =>
+              void updateSettings({ translation_font_size: Number(e.target.value) })
+            }
+          />
+        </div>
+
+        <div className="slider-row">
+          <div className="slider-head">
+            <span>悬浮窗透明度</span>
+            <span>{Math.round(settings.opacity * 100)}%</span>
+          </div>
+          <input
+            type="range"
+            min={0.2}
+            max={1.0}
+            step={0.05}
+            value={settings.opacity}
+            onChange={(e) => void updateSettings({ opacity: Number(e.target.value) })}
+          />
+        </div>
+
+        <div className="slider-row">
+          <div className="slider-head">
+            <span>歌词时间偏移</span>
+            <span>
+              {settings.lyric_offset_ms > 0 ? `+${settings.lyric_offset_ms}` : settings.lyric_offset_ms}{" "}
+              ms
+            </span>
+          </div>
+          <input
+            type="range"
+            min={-3000}
+            max={3000}
+            step={100}
+            value={settings.lyric_offset_ms}
+            onChange={(e) =>
+              void updateSettings({ lyric_offset_ms: Number(e.target.value) })
+            }
+          />
+        </div>
+
+        <div className="color-grid">
+          <label className="color-item">
+            <span>歌词颜色</span>
+            <input
+              type="color"
+              value={settings.text_color}
+              onChange={(e) => void updateSettings({ text_color: e.target.value })}
+            />
+          </label>
+          <label className="color-item">
+            <span>高亮强调色</span>
+            <input
+              type="color"
+              value={settings.accent_color}
+              onChange={(e) => void updateSettings({ accent_color: e.target.value })}
+            />
+          </label>
+          <label className="color-item">
+            <span>悬浮窗背景色</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button
+                type="button"
+                className="btn-small"
+                onClick={() => void updateSettings({ overlay_bg_color: "#0F172A" })}
+              >
+                深
+              </button>
+              <button
+                type="button"
+                className="btn-small"
+                onClick={() => void updateSettings({ overlay_bg_color: "#F8FAFC" })}
+              >
+                浅
+              </button>
+              <input
+                type="color"
+                value={settings.overlay_bg_color}
+                onChange={(e) => void updateSettings({ overlay_bg_color: e.target.value })}
+              />
+            </div>
+          </label>
+          <div className="color-item">
+            <span>背景底色不透明度</span>
+            <span>
+              {settings.overlay_bg_opacity <= 0.001
+                ? "0% (透明)"
+                : `${Math.round(settings.overlay_bg_opacity * 100)}%`}
+            </span>
+          </div>
+        </div>
+
+        <div className="slider-row">
+          <div className="slider-head">
+            <span>调节悬浮窗背景不透明度（设为 0% 即完全透明）</span>
+            <span>{Math.round(settings.overlay_bg_opacity * 100)}%</span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={0.95}
+            step={0.05}
+            value={settings.overlay_bg_opacity}
+            onChange={(e) =>
+              void updateSettings({ overlay_bg_opacity: Number(e.target.value) })
+            }
+          />
+        </div>
+
+        <div className="btn-row">
+          <button
+            className="btn-secondary"
+            onClick={() => void invoke("reset_overlay_position")}
+          >
+            重置悬浮窗位置
+          </button>
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>当前状态与歌词测试</h2>
+        {playback ? (
+          <div className="now-playing">
+            <div>
+              <strong>{playback.title}</strong> — {playback.artist || "未知歌手"}
+            </div>
+            <div className="muted">
+              来源：{sourceLabel(playback.source)} · 时长：{formatDuration(playback.duration_ms)} ·
+              匹配：{sourceLabel(lyrics.matched_source)}（{lyrics.status}，{lyrics.lines.length} 行
+              {lyrics.is_word_by_word ? "，逐字" : "，逐行"}
+              {lyrics.has_translation ? "，含翻译" : ""}）
+            </div>
+          </div>
+        ) : (
+          <div className="muted" style={{ marginBottom: 12 }}>
+            当前无播放会话，可使用下方预设测试 QQ 音乐 / 网易云真实歌词抓取。
+          </div>
+        )}
+
+        <div className="preset-row">
+          <button
+            className="btn-secondary"
+            onClick={() => void runDemo("qqmusic", "晴天", "周杰伦", 269)}
+          >
+            预设：QQ 音乐（晴天）
+          </button>
+          <button
+            className="btn-secondary"
+            onClick={() => void runDemo("netease", "Lemon", "米津玄師", 255)}
+          >
+            预设：网易云（Lemon 含翻译）
+          </button>
+          <button className="btn-ghost" onClick={() => void invoke("clear_playback")}>
+            清空播放
+          </button>
+        </div>
+
+        <div className="demo-form">
+          <select
+            value={demoSource}
+            onChange={(e) => setDemoSource(e.target.value as SourceApp)}
+          >
+            <option value="qqmusic">QQ 音乐</option>
+            <option value="netease">网易云音乐</option>
+          </select>
+          <input
+            type="text"
+            placeholder="歌名"
+            value={demoTitle}
+            onChange={(e) => setDemoTitle(e.target.value)}
+          />
+          <input
+            type="text"
+            placeholder="歌手"
+            value={demoArtist}
+            onChange={(e) => setDemoArtist(e.target.value)}
+          />
+          <input
+            type="number"
+            placeholder="时长(秒)"
+            value={demoDurationSec}
+            onChange={(e) => setDemoDurationSec(e.target.value)}
+          />
+          <button
+            className="btn-primary"
+            onClick={() =>
+              void runDemo(
+                demoSource,
+                demoTitle.trim(),
+                demoArtist.trim(),
+                Number(demoDurationSec) || 0
+              )
+            }
+          >
+            模拟播放
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")!).render(
+  <React.StrictMode>
+    <SettingsApp />
+  </React.StrictMode>
+);

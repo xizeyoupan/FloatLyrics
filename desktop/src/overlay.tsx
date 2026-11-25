@@ -1,0 +1,452 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import ReactDOM from "react-dom/client";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import type {
+  AppSettings,
+  InitialStatePayload,
+  LyricLine,
+  LyricsPayload,
+  PlaybackStateEvent,
+} from "./types";
+import "./overlay.css";
+
+const DEFAULT_SETTINGS: AppSettings = {
+  ws_port: 27149,
+  font_size: 32,
+  translation_font_size: 20,
+  opacity: 0.95,
+  show_translation: true,
+  karaoke_enabled: true,
+  show_track_info: true,
+  theme_mode: "system",
+  locked: false,
+  overlay_visible: true,
+  lyric_offset_ms: 0,
+  text_color: "#FFFFFF",
+  accent_color: "#38BDF8",
+  overlay_bg_color: "#0F172A",
+  overlay_bg_opacity: 0,
+  window_x: null,
+  window_y: null,
+  window_width: null,
+  window_height: null,
+};
+
+const EMPTY_LYRICS: LyricsPayload = {
+  track_key: "",
+  matched_source: null,
+  matched_title: null,
+  matched_artist: null,
+  lines: [],
+  has_translation: false,
+  is_word_by_word: false,
+  status: "idle",
+  error: null,
+};
+
+function hexToRgba(hex: string, alpha: number): string {
+  const cleaned = hex.trim().replace(/^#/, "");
+  if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+    const r = parseInt(cleaned.slice(0, 2), 16);
+    const g = parseInt(cleaned.slice(2, 4), 16);
+    const b = parseInt(cleaned.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
+  }
+  return `rgba(15, 23, 42, ${alpha.toFixed(3)})`;
+}
+
+function findActiveLineIndex(lines: LyricLine[], posMs: number): number {
+  if (lines.length === 0 || posMs < lines[0].time_ms) {
+    return -1;
+  }
+  let low = 0;
+  let high = lines.length - 1;
+  let result = 0;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (lines[mid].time_ms <= posMs) {
+      result = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return result;
+}
+
+function OverlayApp() {
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [playback, setPlayback] = useState<PlaybackStateEvent | null>(null);
+  const [lyrics, setLyrics] = useState<LyricsPayload>(EMPTY_LYRICS);
+  const [effectivePosMs, setEffectivePosMs] = useState<number>(0);
+
+  const rawPosRef = useRef<number>(0);
+  const slewBudgetRef = useRef<number>(0);
+  const lastFramePerfRef = useRef<number>(performance.now());
+  const lastTrackSigRef = useRef<string>("");
+  const wasPlayingRef = useRef<boolean>(false);
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const syncDomTheme = () => {
+      const resolved =
+        settings.theme_mode === "system"
+          ? mq.matches
+            ? "dark"
+            : "light"
+          : settings.theme_mode;
+      document.documentElement.setAttribute("data-theme", resolved);
+    };
+    syncDomTheme();
+    mq.addEventListener("change", syncDomTheme);
+    return () => mq.removeEventListener("change", syncDomTheme);
+  }, [settings.theme_mode]);
+
+  const applyPlaybackSnapshot = (next: PlaybackStateEvent | null) => {
+    if (!next) {
+      rawPosRef.current = 0;
+      slewBudgetRef.current = 0;
+      lastTrackSigRef.current = "";
+      wasPlayingRef.current = false;
+      setPlayback(null);
+      setEffectivePosMs(0);
+      return;
+    }
+
+    const sig = `${next.source}|${next.title}|${next.artist}|${next.duration_ms}`;
+    const isSameTrack = sig === lastTrackSigRef.current;
+    const wasPlaying = wasPlayingRef.current;
+
+    if (!isSameTrack || !wasPlaying || !next.is_playing) {
+      rawPosRef.current = next.position_ms;
+      slewBudgetRef.current = 0;
+    } else {
+      const drift = next.position_ms - rawPosRef.current;
+      if (Math.abs(drift) > 700) {
+        rawPosRef.current = next.position_ms;
+        slewBudgetRef.current = 0;
+      } else if (drift < -150 || drift > 220) {
+        slewBudgetRef.current = drift;
+      } else {
+        slewBudgetRef.current = 0;
+      }
+    }
+
+    lastTrackSigRef.current = sig;
+    wasPlayingRef.current = next.is_playing;
+    lastFramePerfRef.current = performance.now();
+    setPlayback(next);
+    setEffectivePosMs(rawPosRef.current + settingsRef.current.lyric_offset_ms);
+  };
+
+  useEffect(() => {
+    let mounted = true;
+    const unlisteners: Array<() => void> = [];
+
+    const setup = async () => {
+      try {
+        const init = await invoke<InitialStatePayload>("get_initial_state");
+        if (!mounted) return;
+        settingsRef.current = init.settings;
+        setSettings(init.settings);
+        setLyrics(init.lyrics);
+        applyPlaybackSnapshot(init.playback);
+      } catch (err) {
+        console.error("Failed to fetch initial state:", err);
+      }
+
+      const u1 = await listen<PlaybackStateEvent | null>("playback-updated", (event) => {
+        applyPlaybackSnapshot(event.payload);
+      });
+
+      const u2 = await listen<LyricsPayload>("lyrics-updated", (event) => {
+        setLyrics(event.payload);
+      });
+
+      const u3 = await listen<AppSettings>("settings-updated", (event) => {
+        settingsRef.current = event.payload;
+        setSettings(event.payload);
+        setEffectivePosMs(rawPosRef.current + event.payload.lyric_offset_ms);
+      });
+
+      if (!mounted) {
+        u1();
+        u2();
+        u3();
+        return;
+      }
+      unlisteners.push(u1, u2, u3);
+    };
+
+    void setup();
+
+    return () => {
+      mounted = false;
+      unlisteners.forEach((fn) => fn());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!playback || !playback.is_playing) {
+      setEffectivePosMs(rawPosRef.current + settings.lyric_offset_ms);
+      return;
+    }
+
+    lastFramePerfRef.current = performance.now();
+    let frameId = 0;
+    const tick = () => {
+      const now = performance.now();
+      const dt = Math.min(100, Math.max(0, now - lastFramePerfRef.current));
+      lastFramePerfRef.current = now;
+
+      const baseStep = dt * playback.playback_speed;
+      let step = baseStep;
+      const budget = slewBudgetRef.current;
+      if (Math.abs(budget) > 1 && baseStep > 0) {
+        const maxAdjust = baseStep * 0.15;
+        const adjust =
+          budget > 0 ? Math.min(budget, maxAdjust) : Math.max(budget, -maxAdjust);
+        step = Math.max(baseStep * 0.85, baseStep + adjust);
+        slewBudgetRef.current = budget - adjust;
+      }
+
+      rawPosRef.current += step;
+      setEffectivePosMs(rawPosRef.current + settingsRef.current.lyric_offset_ms);
+      frameId = requestAnimationFrame(tick);
+    };
+    frameId = requestAnimationFrame(tick);
+
+    return () => cancelAnimationFrame(frameId);
+  }, [playback, settings.lyric_offset_ms]);
+
+  const activeIndex = useMemo(
+    () => findActiveLineIndex(lyrics.lines, effectivePosMs),
+    [lyrics.lines, effectivePosMs]
+  );
+
+  const handleContainerMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (settings.locked || e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("[data-no-drag='true']")) return;
+    void getCurrentWindow().startDragging();
+  };
+
+  const patchSettings = async (patch: Partial<AppSettings>) => {
+    const next = { ...settings, ...patch };
+    setSettings(next);
+    try {
+      await invoke("update_settings", { settings: next });
+    } catch (err) {
+      console.error("Failed to update settings:", err);
+    }
+  };
+
+  const handleLock = () => {
+    void invoke("set_locked", { locked: true });
+  };
+
+  const handleOpenSettings = () => {
+    void invoke("open_settings_window");
+  };
+
+  const renderContent = () => {
+    if (!playback) {
+      if (settings.locked) {
+        return null;
+      }
+      return (
+        <div className="lyric-block">
+          <div className="lyric-primary lyric-placeholder">
+            Lyrics Hover · 等待手机端连接 (端口 {settings.ws_port})
+          </div>
+          <div className="lyric-sub lyric-placeholder-sub">
+            拖动调整位置 · 可点击右上角 ⚙ 打开设置或测试歌词
+          </div>
+        </div>
+      );
+    }
+
+    const trackHeader = playback.artist
+      ? `${playback.title} - ${playback.artist}`
+      : playback.title;
+
+    if (lyrics.status === "loading") {
+      return (
+        <div className="lyric-block">
+          {settings.show_track_info ? (
+            <div className="track-header">♪ {trackHeader}</div>
+          ) : null}
+          <div className="lyric-primary">正在搜索匹配歌词...</div>
+        </div>
+      );
+    }
+
+    if (lyrics.status === "found" && lyrics.lines.length > 0) {
+      if (activeIndex < 0) {
+        const firstLine = lyrics.lines[0];
+        return (
+          <div className="lyric-block">
+            {settings.show_track_info ? (
+              <div className="track-header">♪ {trackHeader}</div>
+            ) : null}
+            <div className="lyric-primary">
+              {firstLine?.text || "♪"}
+            </div>
+            {settings.show_translation && firstLine?.translation ? (
+              <div className="lyric-sub">{firstLine.translation}</div>
+            ) : null}
+          </div>
+        );
+      }
+
+      const activeLine = lyrics.lines[activeIndex];
+      const translation = settings.show_translation ? activeLine.translation : null;
+      const useKaraoke = settings.karaoke_enabled && activeLine.words.length > 0;
+
+      return (
+        <div className="lyric-block">
+          {settings.show_track_info ? (
+            <div className="track-header">♪ {trackHeader}</div>
+          ) : null}
+          <div className="lyric-primary">
+            {useKaraoke
+              ? activeLine.words.map((word, idx) => {
+                  const dur = Math.max(1, word.duration_ms);
+                  const rawProgress = (effectivePosMs - word.start_ms) / dur;
+                  const progress = Math.max(0, Math.min(1, rawProgress));
+                  const rightClipPct = ((1 - progress) * 100).toFixed(2);
+                  return (
+                    <span className="kw-wrap" key={`${word.start_ms}-${idx}`}>
+                      <span className="kw-base">{word.text}</span>
+                      <span
+                        className="kw-fill"
+                        style={{ clipPath: `inset(0 ${rightClipPct}% 0 0)` }}
+                        aria-hidden="true"
+                      >
+                        {word.text}
+                      </span>
+                    </span>
+                  );
+                })
+              : activeLine.text || "♪"}
+          </div>
+          {translation ? <div className="lyric-sub">{translation}</div> : null}
+        </div>
+      );
+    }
+
+    return (
+      <div className="lyric-block">
+        {settings.show_track_info ? (
+          <div className="track-header">♪ {trackHeader}</div>
+        ) : null}
+        <div className="lyric-primary">
+          {settings.show_track_info ? trackHeader : "♪"}
+        </div>
+        {!settings.locked ? (
+          <div className="lyric-sub">
+            {lyrics.status === "error" ? "歌词请求失败" : "暂无匹配同步歌词"}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  const customBg =
+    settings.overlay_bg_opacity > 0.001
+      ? hexToRgba(settings.overlay_bg_color, settings.overlay_bg_opacity)
+      : "transparent";
+  const unlockedBg = hexToRgba(
+    settings.overlay_bg_color,
+    Math.max(0.28, settings.overlay_bg_opacity)
+  );
+  const unlockedBgHover = hexToRgba(
+    settings.overlay_bg_color,
+    Math.min(0.94, Math.max(0.56, settings.overlay_bg_opacity + 0.18))
+  );
+
+  const rootStyle = {
+    opacity: settings.opacity,
+    "--lyric-font-size": `${settings.font_size}px`,
+    "--translation-font-size": `${settings.translation_font_size}px`,
+    "--lyric-color": settings.text_color,
+    "--accent-color": settings.accent_color,
+    "--custom-bg": customBg,
+    "--custom-unlocked-bg": unlockedBg,
+    "--custom-unlocked-bg-hover": unlockedBgHover,
+  } as React.CSSProperties;
+
+  return (
+    <div
+      className={`overlay-root ${settings.locked ? "is-locked" : "is-unlocked"}`}
+      style={rootStyle}
+      onMouseDown={handleContainerMouseDown}
+    >
+      {!settings.locked && (
+        <div className="toolbar" data-no-drag="true">
+          <button
+            className="tb-btn"
+            title="减小字号"
+            onClick={() =>
+              void patchSettings({ font_size: Math.max(16, settings.font_size - 2) })
+            }
+          >
+            A-
+          </button>
+          <button
+            className="tb-btn"
+            title="增大字号"
+            onClick={() =>
+              void patchSettings({ font_size: Math.min(64, settings.font_size + 2) })
+            }
+          >
+            A+
+          </button>
+          <button
+            className={`tb-btn ${settings.show_translation ? "active" : ""}`}
+            title="开关翻译"
+            onClick={() =>
+              void patchSettings({ show_translation: !settings.show_translation })
+            }
+          >
+            译
+          </button>
+          <button
+            className={`tb-btn ${settings.show_track_info ? "active" : ""}`}
+            title="显示/隐藏曲名与歌手"
+            onClick={() =>
+              void patchSettings({ show_track_info: !settings.show_track_info })
+            }
+          >
+            曲
+          </button>
+          <button className="tb-btn" title="打开设置" onClick={handleOpenSettings}>
+            ⚙
+          </button>
+          <button
+            className="tb-btn lock-btn"
+            title="锁定悬浮窗（开启鼠标穿透，可在系统托盘解锁）"
+            onClick={handleLock}
+          >
+            锁定
+          </button>
+        </div>
+      )}
+
+      <div className="lyric-stage">{renderContent()}</div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")!).render(
+  <React.StrictMode>
+    <OverlayApp />
+  </React.StrictMode>
+);

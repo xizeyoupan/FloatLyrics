@@ -1,0 +1,200 @@
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+}
+
+:root {
+  --unlocked-bg: rgba(15, 23, 42, 0.28);
+  --unlocked-bg-hover: rgba(15, 23, 42, 0.56);
+  --unlocked-border: rgba(255, 255, 255, 0.22);
+  --unlocked-border-hover: rgba(255, 255, 255, 0.42);
+  --tb-bg: rgba(15, 23, 42, 0.8);
+  --tb-bg-hover: rgba(30, 41, 59, 0.95);
+  --tb-fg: #f8fafc;
+  --tb-border: rgba(255, 255, 255, 0.22);
+  --tb-border-hover: rgba(255, 255, 255, 0.45);
+}
+
+html[data-theme="light"] {
+  --unlocked-bg: rgba(248, 250, 252, 0.42);
+  --unlocked-bg-hover: rgba(248, 250, 252, 0.72);
+  --unlocked-border: rgba(15, 23, 42, 0.2);
+  --unlocked-border-hover: rgba(15, 23, 42, 0.38);
+  --tb-bg: rgba(255, 255, 255, 0.88);
+  --tb-bg-hover: rgba(241, 245, 249, 0.98);
+  --tb-fg: #0f172a;
+  --tb-border: rgba(15, 23, 42, 0.18);
+  --tb-border-hover: rgba(15, 23, 42, 0.38);
+}
+
+.overlay-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: 12px 20px;
+  border-radius: 14px;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.overlay-root.is-unlocked {
+  cursor: move;
+  background: var(--custom-unlocked-bg, var(--unlocked-bg));
+  border: 1px dashed var(--unlocked-border);
+}
+
+.overlay-root.is-unlocked:hover {
+  background: var(--custom-unlocked-bg-hover, var(--unlocked-bg-hover));
+  border-color: var(--unlocked-border-hover);
+}
+
+.overlay-root.is-locked {
+  background: var(--custom-bg, transparent);
+  border: 1px solid transparent;
+  pointer-events: none;
+}
+
+.toolbar {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  display: flex;
+  gap: 5px;
+  opacity: 0;
+  transition: opacity 150ms ease;
+  z-index: 10;
+}
+
+.overlay-root.is-unlocked:hover .toolbar {
+  opacity: 1;
+}
+
+.tb-btn {
+  appearance: none;
+  border: 1px solid var(--tb-border);
+  background: var(--tb-bg);
+  color: var(--tb-fg);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.tb-btn:hover {
+  background: var(--tb-bg-hover);
+  border-color: var(--tb-border-hover);
+}
+
+.tb-btn.active {
+  background: var(--accent-color, #38bdf8);
+  border-color: var(--accent-color, #38bdf8);
+  color: #0f172a;
+  font-weight: 600;
+}
+
+.tb-btn.lock-btn {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.lyric-stage {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.lyric-block {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.track-header {
+  max-width: 100%;
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(241, 245, 249, 0.94);
+  text-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.9),
+    0 0 8px rgba(0, 0, 0, 0.75);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lyric-primary {
+  width: 100%;
+  font-size: var(--lyric-font-size, 32px);
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--lyric-color, #ffffff);
+  -webkit-text-stroke: 0.75px rgba(0, 0, 0, 0.7);
+  text-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.9),
+    0 0 12px rgba(0, 0, 0, 0.75),
+    1px 1px 0 rgba(0, 0, 0, 0.8),
+    -1px -1px 0 rgba(0, 0, 0, 0.8);
+  word-break: break-word;
+}
+
+.lyric-sub {
+  width: 100%;
+  font-size: var(--translation-font-size, 20px);
+  font-weight: 500;
+  line-height: 1.3;
+  color: rgba(241, 245, 249, 0.92);
+  -webkit-text-stroke: 0.4px rgba(0, 0, 0, 0.65);
+  text-shadow:
+    0 1px 5px rgba(0, 0, 0, 0.9),
+    0 0 8px rgba(0, 0, 0, 0.7);
+  word-break: break-word;
+}
+
+.lyric-placeholder {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.lyric-placeholder-sub {
+  font-size: 13px;
+  opacity: 0.88;
+}
+
+.kw-wrap {
+  position: relative;
+  display: inline-block;
+  white-space: pre-wrap;
+}
+
+.kw-base {
+  color: var(--lyric-color, #ffffff);
+}
+
+.kw-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  color: var(--accent-color, #38bdf8);
+  pointer-events: none;
+  white-space: pre-wrap;
+}
