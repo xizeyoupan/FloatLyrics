@@ -20,15 +20,49 @@
 
 ```
 Lyrics-Hover/
+├── .github/workflows/       # GitHub Actions CI & 自动/手动 Release 发布
 ├── docs/
-│   └── protocol.md          # WebSocket 通信协议规范 (v1)
+│   └── protocol.md          # WebSocket / mDNS / 蓝牙通信协议规范 (v1)
+├── scripts/
+│   └── bump-version.mjs     # 统一递增桌面端与 Android 端版本号
 ├── desktop/                 # Windows 桌面端 (React + TypeScript + Vite + Rust + Tauri v2)
 │   ├── index.html           # 悬浮窗入口
 │   ├── settings.html        # 设置面板入口
 │   ├── src/                 # 前端页面与交互
-│   └── src-tauri/           # Rust 后端：WS 服务端、歌词抓取/匹配/缓存、托盘与窗口控制
+│   └── src-tauri/           # Rust 后端：WS/蓝牙服务端、mDNS/二维码、歌词抓取缓存
 └── android/                 # Android 伴侣端 (Kotlin + Jetpack Compose + OkHttp)
 ```
+
+## 版本升级与 GitHub Actions 发布 Release
+
+### 1. 本地增加版本号并触发自动发布
+
+运行脚本可同步更新 `VERSION`、`desktop/package.json`、`Cargo.toml`、`tauri.conf.json`、`android/app/build.gradle.kts`（同时自动递增 `versionCode`）与 `ProtocolModels.kt`：
+
+```powershell
+# 递增 patch (如 0.2.0 -> 0.2.1)、自动 commit 并打上 v0.2.1 tag
+node scripts/bump-version.mjs patch --commit --tag
+
+# 推送代码与 tag 到 GitHub，自动触发 Release workflow 发布
+git push origin main --follow-tags
+```
+
+也支持 `minor`、`major` 或直接指定版本号（如 `node scripts/bump-version.mjs 1.0.0 --commit --tag`）。
+
+### 2. GitHub 网页手动触发发布
+
+在 GitHub 仓库进入 **Actions → Release → Run workflow**：
+- 选择 `bump`（`patch` / `minor` / `major` / `none`）或填写自定义版本号 `custom_version`
+- 工作流会自动提交版本号变更、推送 `v*` Tag，构建 Windows 单文件 `.exe` 与 Android `.apk` 并发布到 GitHub Releases。
+
+### 3. 配置 Android Release 固定签名（GitHub Secrets）
+
+为让 GitHub Actions 打出与本地一致的正式签名 `app-release.apk`（支持跨设备/跨版本直接覆盖安装），请在 GitHub 仓库 **Settings → Secrets and variables → Actions** 中添加以下 4 个 Secrets（若未配置，CI 会自动降级输出 `unsigned` 与 `debug` APK）：
+
+- `ANDROID_KEYSTORE_BASE64`（`[Convert]::ToBase64String([IO.File]::ReadAllBytes("android/keystore/release.jks"))` 的输出）
+- `ANDROID_KEYSTORE_PASSWORD`（`android/keystore.properties` 中的 `storePassword`）
+- `ANDROID_KEY_ALIAS`（`lyricshover`）
+- `ANDROID_KEY_PASSWORD`（`android/keystore.properties` 中的 `keyPassword`）
 
 ## 快速开始
 
