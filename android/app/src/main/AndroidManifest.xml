@@ -23,7 +23,7 @@
         android:icon="@drawable/ic_music_note"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.LyricsHover"
+        android:theme="@style/Theme.FloatLyrics"
         android:usesCleartextTraffic="true">
 
         <activity

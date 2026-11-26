@@ -1,4 +1,4 @@
-package com.lyricshover.android.service
+package com.floatlyrics.android.service
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -11,16 +11,16 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import com.lyricshover.android.R
-import com.lyricshover.android.media.MediaSessionMonitor
-import com.lyricshover.android.protocol.ClearedMessage
-import com.lyricshover.android.protocol.PlaybackSnapshot
-import com.lyricshover.android.protocol.ServerAckEnvelope
-import com.lyricshover.android.transport.BluetoothTransportClient
-import com.lyricshover.android.transport.TransportClient
-import com.lyricshover.android.transport.TransportState
-import com.lyricshover.android.transport.WebSocketTransportClient
-import com.lyricshover.android.ui.MainActivity
+import com.floatlyrics.android.R
+import com.floatlyrics.android.media.MediaSessionMonitor
+import com.floatlyrics.android.protocol.ClearedMessage
+import com.floatlyrics.android.protocol.PlaybackSnapshot
+import com.floatlyrics.android.protocol.ServerAckEnvelope
+import com.floatlyrics.android.transport.BluetoothTransportClient
+import com.floatlyrics.android.transport.TransportClient
+import com.floatlyrics.android.transport.TransportState
+import com.floatlyrics.android.transport.WebSocketTransportClient
+import com.floatlyrics.android.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -83,8 +83,8 @@ object SyncStateRepository {
 class LyricsSyncService : Service() {
 
     companion object {
-        const val ACTION_START = "com.lyricshover.android.action.START"
-        const val ACTION_STOP = "com.lyricshover.android.action.STOP"
+        const val ACTION_START = "com.floatlyrics.android.action.START"
+        const val ACTION_STOP = "com.floatlyrics.android.action.STOP"
         const val EXTRA_MODE = "extra_mode"
         const val EXTRA_HOST = "extra_host"
         const val EXTRA_PORT = "extra_port"
@@ -93,7 +93,7 @@ class LyricsSyncService : Service() {
         const val MODE_WS = "ws"
         const val MODE_BT = "bt"
 
-        private const val CHANNEL_ID = "lyrics_hover_sync"
+        private const val CHANNEL_ID = "float_lyrics_sync"
         private const val NOTIFICATION_ID = 1001
 
         fun start(context: Context, host: String, port: Int) {
@@ -334,7 +334,7 @@ class LyricsSyncService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_music_note)
-            .setContentTitle("Lyrics Hover · $statusText")
+            .setContentTitle("FloatLyrics · $statusText")
             .setContentText(trackText)
             .setOngoing(true)
             .setContentIntent(pendingIntent)

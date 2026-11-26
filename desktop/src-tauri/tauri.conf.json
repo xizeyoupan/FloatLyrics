@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Lyrics Hover",
+  "productName": "FloatLyrics",
   "version": "0.2.0",
-  "identifier": "com.lyricshover.desktop",
+  "identifier": "com.floatlyrics.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:27148",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "overlay",
-        "title": "Lyrics Hover",
+        "title": "FloatLyrics",
         "url": "index.html",
         "width": 820,
         "height": 150,
@@ -29,7 +29,7 @@
       },
       {
         "label": "settings",
-        "title": "Lyrics Hover 设置",
+        "title": "FloatLyrics 设置",
         "url": "settings.html",
         "width": 540,
         "height": 680,

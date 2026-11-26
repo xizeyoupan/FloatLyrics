@@ -1,4 +1,4 @@
-package com.lyricshover.android.protocol
+package com.floatlyrics.android.protocol
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable

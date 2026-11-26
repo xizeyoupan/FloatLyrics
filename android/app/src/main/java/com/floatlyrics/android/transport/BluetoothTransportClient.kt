@@ -1,13 +1,13 @@
-package com.lyricshover.android.transport
+package com.floatlyrics.android.transport
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.os.Build
-import com.lyricshover.android.protocol.HelloMessage
-import com.lyricshover.android.protocol.PingMessage
-import com.lyricshover.android.protocol.ServerAckEnvelope
+import com.floatlyrics.android.protocol.HelloMessage
+import com.floatlyrics.android.protocol.PingMessage
+import com.floatlyrics.android.protocol.ServerAckEnvelope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,7 +28,7 @@ import java.util.UUID
 class BluetoothTransportClient(context: Context) : TransportClient {
 
     companion object {
-        val LYRICS_HOVER_BT_UUID: UUID =
+        val FLOAT_LYRICS_BT_UUID: UUID =
             UUID.fromString("8f3c7a10-4b2e-4f91-9a6d-2e5c1b8a7d01")
     }
 
@@ -113,7 +113,7 @@ class BluetoothTransportClient(context: Context) : TransportClient {
                 }
 
                 val device = adapter.getRemoteDevice(targetMac)
-                val socket = device.createRfcommSocketToServiceRecord(LYRICS_HOVER_BT_UUID)
+                val socket = device.createRfcommSocketToServiceRecord(FLOAT_LYRICS_BT_UUID)
                 try {
                     adapter.cancelDiscovery()
                 } catch (_: SecurityException) {

@@ -1,11 +1,11 @@
 # Kotlinx Serialization
 -keepattributes *Annotation*, InnerClasses
 -dontnote kotlinx.serialization.SerializationKt
--keep,includedescriptorclasses class com.lyricshover.android.protocol.**$$serializer { *; }
--keepclassmembers class com.lyricshover.android.protocol.** {
+-keep,includedescriptorclasses class com.floatlyrics.android.protocol.**$$serializer { *; }
+-keepclassmembers class com.floatlyrics.android.protocol.** {
     *** Companion;
 }
--keepclasseswithmembers class com.lyricshover.android.protocol.** {
+-keepclasseswithmembers class com.floatlyrics.android.protocol.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 

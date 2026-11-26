@@ -78,7 +78,7 @@ pub fn collect_sorted_lan_ipv4s() -> Vec<String> {
 }
 
 pub fn build_connect_uri(host: &str, port: u16) -> String {
-    format!("lyricshover://connect?host={}&port={}", host.trim(), port)
+    format!("floatlyrics://connect?host={}&port={}", host.trim(), port)
 }
 
 pub fn render_qr_svg(payload: &str) -> Result<String, String> {
@@ -107,7 +107,7 @@ fn sanitize_host_label(raw: &str) -> String {
         .collect();
     let trimmed = cleaned.trim_matches('-');
     if trimmed.is_empty() {
-        "LyricsHover-PC".to_string()
+        "FloatLyrics-PC".to_string()
     } else {
         trimmed.to_string()
     }
@@ -125,16 +125,16 @@ impl MdnsAdvertiser {
 
         let raw_host = std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
-            .unwrap_or_else(|_| "LyricsHover-PC".to_string());
+            .unwrap_or_else(|_| "FloatLyrics-PC".to_string());
         let display_name = if raw_host.trim().is_empty() {
-            "LyricsHover-PC".to_string()
+            "FloatLyrics-PC".to_string()
         } else {
             raw_host.trim().to_string()
         };
         let host_label = sanitize_host_label(&display_name);
 
-        let service_type = "_lyricshover._tcp.local.";
-        let instance_name = format!("LyricsHover-{host_label}");
+        let service_type = "_floatlyrics._tcp.local.";
+        let instance_name = format!("FloatLyrics-{host_label}");
         let host_name = format!("{host_label}.local.");
         let properties = [("path", "/ws"), ("ver", "1"), ("name", display_name.as_str())];
 
@@ -194,7 +194,7 @@ mod tests {
     #[test]
     fn builds_connect_uri_and_renders_qr_svg() {
         let uri = build_connect_uri("192.168.1.50", 27149);
-        assert_eq!(uri, "lyricshover://connect?host=192.168.1.50&port=27149");
+        assert_eq!(uri, "floatlyrics://connect?host=192.168.1.50&port=27149");
 
         let svg = render_qr_svg(&uri).expect("QR SVG should render");
         assert!(svg.contains("<svg"));

@@ -1,4 +1,4 @@
-# Lyrics-Hover 通信协议规范 (v1)
+# FloatLyrics 通信协议规范 (v1)
 
 - **传输层**：WebSocket（UTF-8 JSON 文本帧）
 - **默认端口**：`27149`
@@ -11,7 +11,7 @@
 
 ### 1. mDNS 服务广播（自动发现）
 
-- **服务类型**：`_lyricshover._tcp.local.`
+- **服务类型**：`_floatlyrics._tcp.local.`
 - **端口**：WebSocket 监听端口（默认 `27149`）
 - **TXT 记录**：
   - `path=/ws`
@@ -23,10 +23,10 @@
 桌面端设置页展示配对二维码，内容格式为：
 
 ```text
-lyricshover://connect?host=<ipv4>&port=<port>
+floatlyrics://connect?host=<ipv4>&port=<port>
 ```
 
-示例：`lyricshover://connect?host=192.168.1.50&port=27149`
+示例：`floatlyrics://connect?host=192.168.1.50&port=27149`
 
 ---
 

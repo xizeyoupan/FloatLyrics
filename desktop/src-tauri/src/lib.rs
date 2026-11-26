@@ -464,7 +464,7 @@ fn setup_tray(app: &AppHandle, state: Arc<AppState>, initial: &AppSettings) -> t
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
-        .tooltip("Lyrics Hover")
+        .tooltip("FloatLyrics")
         .show_menu_on_left_click(false);
 
     if let Some(icon) = app.default_window_icon() {
@@ -559,15 +559,10 @@ pub fn run() {
             let config_dir = app
                 .path()
                 .app_config_dir()
-                .unwrap_or_else(|_| std::env::temp_dir().join("lyrics-hover"));
-            let cache_dir = app
-                .path()
-                .app_cache_dir()
-                .unwrap_or_else(|_| std::env::temp_dir().join("lyrics-hover-cache"));
+                .unwrap_or_else(|_| std::env::temp_dir().join("float-lyrics"));
 
             let settings_path = config_dir.join("settings.json");
             let initial_settings = load_settings(&settings_path);
-            let cache_path = cache_dir.join("lyrics_cache.json");
 
             let (transport_tx, transport_rx) = mpsc::channel::<TransportEvent>(128);
             let (outbound_tx, _) = broadcast::channel::<ServerMessage>(64);
@@ -592,7 +587,7 @@ pub fn run() {
                 lyrics: RwLock::new(LyricsPayload::idle()),
                 connection: RwLock::new(initial_conn),
                 active_clients: RwLock::new(HashSet::new()),
-                lyrics_service: Arc::new(LyricsService::new(cache_path)),
+                lyrics_service: Arc::new(LyricsService::new()),
                 transport_tx: transport_tx.clone(),
                 ws_outbound: RwLock::new(Some(outbound_tx.clone())),
                 current_track_key: RwLock::new(String::new()),
@@ -755,5 +750,5 @@ pub fn run() {
             restart_bt_server
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Lyrics Hover");
+        .expect("error while running FloatLyrics");
 }

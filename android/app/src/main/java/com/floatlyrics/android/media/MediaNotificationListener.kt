@@ -1,4 +1,4 @@
-package com.lyricshover.android.media
+package com.floatlyrics.android.media
 
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification

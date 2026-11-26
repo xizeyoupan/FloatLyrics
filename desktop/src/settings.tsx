@@ -221,7 +221,7 @@ function SettingsApp() {
     <div className="settings-page">
       <header className="page-header">
         <div>
-          <h1>Lyrics Hover 设置</h1>
+          <h1>FloatLyrics 设置</h1>
           <p className="subtitle">Windows 桌面悬浮歌词 · WebSocket 同步与外观配置</p>
         </div>
         <span className={`badge ${connection.connected_clients > 0 ? "online" : "idle"}`}>
@@ -243,7 +243,7 @@ function SettingsApp() {
           <span>局域网自动发现 (mDNS)</span>
           <span className={connection.mdns_running ? "status-ok" : "muted"}>
             {connection.mdns_running
-              ? `广播中 · ${connection.mdns_service_name ?? "_lyricshover._tcp"}`
+              ? `广播中 · ${connection.mdns_service_name ?? "_floatlyrics._tcp"}`
               : "未开启"}
           </span>
         </div>

@@ -1,4 +1,4 @@
-package com.lyricshover.android.discovery
+package com.floatlyrics.android.discovery
 
 import android.content.Context
 import android.net.nsd.NsdManager
@@ -23,7 +23,7 @@ data class DiscoveredServer(
 class MdnsDiscoveryManager(context: Context) {
 
     companion object {
-        private const val SERVICE_TYPE = "_lyricshover._tcp."
+        private const val SERVICE_TYPE = "_floatlyrics._tcp."
     }
 
     private val appContext = context.applicationContext
@@ -54,7 +54,7 @@ class MdnsDiscoveryManager(context: Context) {
             _servers.value = emptyList()
 
             try {
-                multicastLock = wifiManager?.createMulticastLock("LyricsHoverMdns")?.apply {
+                multicastLock = wifiManager?.createMulticastLock("FloatLyricsMdns")?.apply {
                     setReferenceCounted(false)
                     acquire()
                 }

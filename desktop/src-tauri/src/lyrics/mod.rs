@@ -9,10 +9,8 @@ use crate::lyrics::netease::NeteaseProvider;
 use crate::lyrics::qqmusic::QqMusicProvider;
 use crate::protocol::{PlaybackSnapshot, SourceApp};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::fs;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -122,36 +120,64 @@ pub trait LyricsProvider: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<RawLyrics, String>> + Send + 'a>>;
 }
 
+const MAX_MEMORY_CACHE_ENTRIES: usize = 300;
+
+#[derive(Default)]
+struct MemoryLyricsCache {
+    entries: HashMap<String, LyricsPayload>,
+    order: VecDeque<String>,
+}
+
+impl MemoryLyricsCache {
+    fn get(&self, key: &str) -> Option<LyricsPayload> {
+        self.entries.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: String, payload: LyricsPayload) {
+        if let Some(existing) = self.entries.get_mut(&key) {
+            *existing = payload;
+            return;
+        }
+        while self.entries.len() >= MAX_MEMORY_CACHE_ENTRIES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, payload);
+    }
+}
+
 pub struct LyricsService {
     qq: Arc<QqMusicProvider>,
     netease: Arc<NeteaseProvider>,
-    cache: RwLock<HashMap<String, LyricsPayload>>,
-    cache_path: PathBuf,
+    cache: RwLock<MemoryLyricsCache>,
+}
+
+impl Default for LyricsService {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl LyricsService {
-    pub fn new(cache_path: PathBuf) -> Self {
+    /// Creates an in-memory-only lyrics service with no local disk cache.
+    pub fn new() -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
-        let disk_cache: HashMap<String, LyricsPayload> = fs::read_to_string(&cache_path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-
         Self {
             qq: Arc::new(QqMusicProvider::new(client.clone())),
             netease: Arc::new(NeteaseProvider::new(client)),
-            cache: RwLock::new(disk_cache),
-            cache_path,
+            cache: RwLock::new(MemoryLyricsCache::default()),
         }
     }
 
     pub async fn resolve_for_playback(&self, snap: &PlaybackSnapshot) -> LyricsPayload {
         let track_key = snap.track_key();
-        let cache_key = format!("v5|{track_key}");
         if snap.title.trim().is_empty() {
             return LyricsPayload {
                 track_key,
@@ -166,8 +192,8 @@ impl LyricsService {
             };
         }
 
-        if let Some(cached) = self.cache.read().await.get(&cache_key).cloned() {
-            info!("Lyrics cache hit for {track_key}");
+        if let Some(cached) = self.cache.read().await.get(&track_key) {
+            info!("Lyrics memory cache hit for {track_key}");
             return cached;
         }
 
@@ -197,7 +223,7 @@ impl LyricsService {
                                     status: LyricsStatus::Found,
                                     error: None,
                                 };
-                                self.store_cache(cache_key, payload.clone()).await;
+                                self.store_cache(track_key, payload.clone()).await;
                                 return payload;
                             }
                             Ok(_) => {
@@ -239,20 +265,55 @@ impl LyricsService {
     }
 
     async fn store_cache(&self, key: String, payload: LyricsPayload) {
-        let snapshot = {
-            let mut guard = self.cache.write().await;
-            if guard.len() > 300 {
-                guard.clear();
-            }
-            guard.insert(key, payload);
-            guard.clone()
-        };
+        self.cache.write().await.insert(key, payload);
+    }
+}
 
-        if let Some(parent) = self.cache_path.parent() {
-            let _ = fs::create_dir_all(parent);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_payload(track_key: &str) -> LyricsPayload {
+        LyricsPayload {
+            track_key: track_key.to_string(),
+            matched_source: Some(SourceApp::QqMusic),
+            matched_title: Some(track_key.to_string()),
+            matched_artist: Some("Tester".to_string()),
+            lines: Vec::new(),
+            has_translation: false,
+            is_word_by_word: false,
+            status: LyricsStatus::Found,
+            error: None,
         }
-        if let Ok(json) = serde_json::to_string(&snapshot) {
-            let _ = fs::write(&self.cache_path, json);
+    }
+
+    #[test]
+    fn memory_cache_hits_and_updates_without_growing_order() {
+        let mut cache = MemoryLyricsCache::default();
+        cache.insert("k1".to_string(), sample_payload("v1"));
+        cache.insert("k1".to_string(), sample_payload("v2"));
+
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.order.len(), 1);
+        assert_eq!(
+            cache.get("k1").and_then(|p| p.matched_title).as_deref(),
+            Some("v2")
+        );
+    }
+
+    #[test]
+    fn memory_cache_evicts_oldest_when_at_capacity() {
+        let mut cache = MemoryLyricsCache::default();
+        for i in 0..=MAX_MEMORY_CACHE_ENTRIES {
+            let key = format!("track-{i}");
+            cache.insert(key.clone(), sample_payload(&key));
         }
+
+        assert_eq!(cache.entries.len(), MAX_MEMORY_CACHE_ENTRIES);
+        assert!(cache.get("track-0").is_none());
+        assert!(cache.get("track-1").is_some());
+        assert!(cache
+            .get(&format!("track-{MAX_MEMORY_CACHE_ENTRIES}"))
+            .is_some());
     }
 }

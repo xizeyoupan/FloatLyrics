@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn roundtrip_save_and_load_settings() {
-        let path = std::env::temp_dir().join("lyrics_hover_test_settings.json");
+        let path = std::env::temp_dir().join("float_lyrics_test_settings.json");
         let _ = fs::remove_file(&path);
 
         let initial = load_settings(&path);

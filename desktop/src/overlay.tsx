@@ -264,7 +264,7 @@ function OverlayApp() {
       return (
         <div className="lyric-block">
           <div className="lyric-primary lyric-placeholder">
-            Lyrics Hover · 等待手机端连接 (端口 {settings.ws_port})
+            FloatLyrics · 等待手机端连接 (端口 {settings.ws_port})
           </div>
           <div className="lyric-sub lyric-placeholder-sub">
             拖动调整位置 · 可点击右上角 ⚙ 打开设置或测试歌词

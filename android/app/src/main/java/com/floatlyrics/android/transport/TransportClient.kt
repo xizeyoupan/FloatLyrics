@@ -1,6 +1,6 @@
-package com.lyricshover.android.transport
+package com.floatlyrics.android.transport
 
-import com.lyricshover.android.protocol.ServerAckEnvelope
+import com.floatlyrics.android.protocol.ServerAckEnvelope
 import kotlinx.coroutines.flow.StateFlow
 
 enum class TransportState {

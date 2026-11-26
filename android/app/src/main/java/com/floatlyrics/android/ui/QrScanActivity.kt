@@ -1,4 +1,4 @@
-package com.lyricshover.android.ui
+package com.floatlyrics.android.ui
 
 import android.Manifest
 import android.content.Context

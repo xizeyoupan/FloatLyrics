@@ -1,12 +1,12 @@
 [package]
-name = "lyrics-hover"
+name = "float-lyrics"
 version = "0.2.0"
 description = "Cross-device floating lyrics overlay for Windows & Android"
-authors = ["Lyrics-Hover"]
+authors = ["FloatLyrics"]
 edition = "2021"
 
 [lib]
-name = "lyrics_hover_lib"
+name = "float_lyrics_lib"
 crate-type = ["rlib"]
 
 [features]

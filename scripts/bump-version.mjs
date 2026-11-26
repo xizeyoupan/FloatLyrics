@@ -74,12 +74,12 @@ updateJsonVersion("desktop/src-tauri/tauri.conf.json", (conf) => {
 // 4. desktop/src-tauri/Cargo.toml & Cargo.lock
 replaceOnceOrThrow(
   "desktop/src-tauri/Cargo.toml",
-  /(\[package\]\r?\nname = "lyrics-hover"\r?\nversion = ")[^"]+(")/,
+  /(\[package\]\r?\nname = "float-lyrics"\r?\nversion = ")[^"]+(")/,
   `$1${nextVersion}$2`
 );
 replaceOnceOrThrow(
   "desktop/src-tauri/Cargo.lock",
-  /(\[\[package\]\]\r?\nname = "lyrics-hover"\r?\nversion = ")[^"]+(")/,
+  /(\[\[package\]\]\r?\nname = "float-lyrics"\r?\nversion = ")[^"]+(")/,
   `$1${nextVersion}$2`
 );
 
@@ -100,7 +100,7 @@ fs.writeFileSync(gradleFull, gradleText, "utf8");
 
 // 6. android ProtocolModels.kt default appVersion
 replaceOnceOrThrow(
-  "android/app/src/main/java/com/lyricshover/android/protocol/ProtocolModels.kt",
+  "android/app/src/main/java/com/floatlyrics/android/protocol/ProtocolModels.kt",
   /(appVersion:\s*String\s*=\s*")[^"]+(")/,
   `$1${nextVersion}$2`
 );
@@ -110,7 +110,7 @@ console.log(
 );
 
 if (flags.has("--commit") || flags.has("--tag")) {
-  execSync("git add VERSION desktop/package.json desktop/package-lock.json desktop/src-tauri/tauri.conf.json desktop/src-tauri/Cargo.toml desktop/src-tauri/Cargo.lock android/app/build.gradle.kts android/app/src/main/java/com/lyricshover/android/protocol/ProtocolModels.kt", {
+  execSync("git add VERSION desktop/package.json desktop/package-lock.json desktop/src-tauri/tauri.conf.json desktop/src-tauri/Cargo.toml desktop/src-tauri/Cargo.lock android/app/build.gradle.kts android/app/src/main/java/com/floatlyrics/android/protocol/ProtocolModels.kt", {
     cwd: rootDir,
     stdio: "inherit",
   });

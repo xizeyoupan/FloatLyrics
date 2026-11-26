@@ -1,9 +1,9 @@
-package com.lyricshover.android.transport
+package com.floatlyrics.android.transport
 
 import android.os.Build
-import com.lyricshover.android.protocol.HelloMessage
-import com.lyricshover.android.protocol.PingMessage
-import com.lyricshover.android.protocol.ServerAckEnvelope
+import com.floatlyrics.android.protocol.HelloMessage
+import com.floatlyrics.android.protocol.PingMessage
+import com.floatlyrics.android.protocol.ServerAckEnvelope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job

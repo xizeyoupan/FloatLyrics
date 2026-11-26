@@ -1,4 +1,4 @@
-package com.lyricshover.android.media
+package com.floatlyrics.android.media
 
 import android.content.ComponentName
 import android.content.Context
@@ -11,7 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import androidx.core.app.NotificationManagerCompat
-import com.lyricshover.android.protocol.PlaybackSnapshot
+import com.floatlyrics.android.protocol.PlaybackSnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow

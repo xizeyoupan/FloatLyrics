@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">Lyrics Hover</string>
-    <string name="listener_service_name">Lyrics Hover 媒体会话监听</string>
+    <string name="app_name">FloatLyrics</string>
+    <string name="listener_service_name">FloatLyrics 媒体会话监听</string>
 </resources>

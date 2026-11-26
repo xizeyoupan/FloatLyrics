@@ -15,11 +15,11 @@ val keystoreProperties = Properties().apply {
 }
 
 android {
-    namespace = "com.lyricshover.android"
+    namespace = "com.floatlyrics.android"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.lyricshover.android"
+        applicationId = "com.floatlyrics.android"
         minSdk = 26
         targetSdk = 35
         versionCode = 2

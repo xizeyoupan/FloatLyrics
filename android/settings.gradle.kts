@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "LyricsHover"
+rootProject.name = "FloatLyrics"
 include(":app")

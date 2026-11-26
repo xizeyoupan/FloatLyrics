@@ -1,4 +1,4 @@
-package com.lyricshover.android.ui
+package com.floatlyrics.android.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -64,11 +64,11 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.lyricshover.android.discovery.MdnsDiscoveryManager
-import com.lyricshover.android.media.MediaSessionMonitor
-import com.lyricshover.android.service.LyricsSyncService
-import com.lyricshover.android.service.SyncStateRepository
-import com.lyricshover.android.transport.TransportState
+import com.floatlyrics.android.discovery.MdnsDiscoveryManager
+import com.floatlyrics.android.media.MediaSessionMonitor
+import com.floatlyrics.android.service.LyricsSyncService
+import com.floatlyrics.android.service.SyncStateRepository
+import com.floatlyrics.android.transport.TransportState
 
 data class PairedBtDevice(
     val name: String,
@@ -80,7 +80,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             val prefs = remember {
-                getSharedPreferences("lyrics_hover_prefs", Context.MODE_PRIVATE)
+                getSharedPreferences("float_lyrics_prefs", Context.MODE_PRIVATE)
             }
             var themeMode by remember {
                 mutableStateOf(prefs.getString("theme_mode", "system") ?: "system")
@@ -106,7 +106,7 @@ class MainActivity : ComponentActivity() {
                 colorScheme = if (useDarkTheme) darkColorScheme() else lightColorScheme(),
             ) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    LyricsHoverScreen(
+                    FloatLyricsScreen(
                         themeMode = themeMode,
                         onThemeModeChange = { nextMode ->
                             themeMode = nextMode
@@ -123,7 +123,7 @@ internal fun parseConnectTarget(raw: String): Pair<String, Int>? {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return null
 
-    if (trimmed.startsWith("lyricshover://", ignoreCase = true)) {
+    if (trimmed.startsWith("floatlyrics://", ignoreCase = true)) {
         val uri = Uri.parse(trimmed)
         val host = uri.getQueryParameter("host")?.trim().orEmpty()
         val port = uri.getQueryParameter("port")?.toIntOrNull()?.coerceIn(1, 65535) ?: 27149
@@ -179,14 +179,14 @@ private fun loadBondedBtDevices(context: Context): List<PairedBtDevice> {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LyricsHoverScreen(
+private fun FloatLyricsScreen(
     themeMode: String,
     onThemeModeChange: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = remember {
-        context.getSharedPreferences("lyrics_hover_prefs", Context.MODE_PRIVATE)
+        context.getSharedPreferences("float_lyrics_prefs", Context.MODE_PRIVATE)
     }
     val mdnsManager = remember(context) { MdnsDiscoveryManager(context) }
 
@@ -324,7 +324,7 @@ private fun LyricsHoverScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Lyrics Hover") },
+                title = { Text("FloatLyrics") },
             )
         },
     ) { padding ->
