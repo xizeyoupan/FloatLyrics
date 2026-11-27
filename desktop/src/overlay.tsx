@@ -28,6 +28,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   accent_color: "#38BDF8",
   overlay_bg_color: "#0F172A",
   overlay_bg_opacity: 0,
+  persist_to_registry: false,
   window_x: null,
   window_y: null,
   window_width: null,

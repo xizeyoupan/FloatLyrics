@@ -59,6 +59,7 @@ export interface AppSettings {
   accent_color: string;
   overlay_bg_color: string;
   overlay_bg_opacity: number;
+  persist_to_registry: boolean;
   window_x: number | null;
   window_y: number | null;
   window_width: number | null;

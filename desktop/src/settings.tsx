@@ -30,6 +30,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   accent_color: "#38BDF8",
   overlay_bg_color: "#0F172A",
   overlay_bg_opacity: 0,
+  persist_to_registry: false,
   window_x: null,
   window_y: null,
   window_width: null,
@@ -326,6 +327,20 @@ function SettingsApp() {
 
       <section className="card">
         <h2>悬浮窗外观与交互</h2>
+
+        <label className="toggle-row">
+          <div>
+            <div className="row-title">保存设置到 Windows 注册表</div>
+            <div className="row-desc">
+              默认仅内存生效；开启后将设置写入 HKCU\Software\FloatLyrics，关闭时自动清除记录
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.persist_to_registry}
+            onChange={(e) => void updateSettings({ persist_to_registry: e.target.checked })}
+          />
+        </label>
 
         <label className="toggle-row">
           <div>

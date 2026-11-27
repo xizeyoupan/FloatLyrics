@@ -7,7 +7,7 @@ use crate::lyrics::{LyricsPayload, LyricsService};
 use crate::protocol::{
     ConnectionStatus, PlaybackSnapshot, PlaybackStateEvent, ServerMessage, SourceApp,
 };
-use crate::settings::{load_settings, save_settings, AppSettings};
+use crate::settings::{clear_settings, load_settings, save_settings, AppSettings};
 use crate::transport::bt_server::{spawn_bt_supervisor, BtServerHandle, BT_SERVICE_UUID_STR};
 use crate::transport::discovery::{
     build_connect_uri, collect_sorted_lan_ipv4s, render_qr_svg, MdnsAdvertiser,
@@ -16,7 +16,6 @@ use crate::transport::ws_server::start_ws_server;
 use crate::transport::TransportEvent;
 use serde::Serialize;
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -53,7 +52,6 @@ pub struct TrayControls {
 
 pub struct AppState {
     pub settings: RwLock<AppSettings>,
-    pub settings_path: PathBuf,
     pub playback: RwLock<Option<PlaybackStateEvent>>,
     pub lyrics: RwLock<LyricsPayload>,
     pub connection: RwLock<ConnectionStatus>,
@@ -117,37 +115,31 @@ fn show_settings_window(app: &AppHandle) {
     }
 }
 
-async fn apply_and_persist_settings(
-    app: &AppHandle,
-    state: &AppState,
-    new_settings: AppSettings,
-) -> Result<AppSettings, String> {
-    let theme_mode = match new_settings.theme_mode.as_str() {
-        "light" => "light".to_string(),
-        "dark" => "dark".to_string(),
-        _ => "system".to_string(),
-    };
-    let sanitized = AppSettings {
-        font_size: new_settings.font_size.clamp(16, 64),
-        translation_font_size: new_settings.translation_font_size.clamp(12, 40),
-        opacity: new_settings.opacity.clamp(0.2, 1.0),
-        overlay_bg_opacity: new_settings.overlay_bg_opacity.clamp(0.0, 0.95),
-        lyric_offset_ms: new_settings.lyric_offset_ms.clamp(-10_000, 10_000),
-        theme_mode,
-        ..new_settings
-    };
+async fn apply_settings(app: &AppHandle, state: &AppState, new_settings: AppSettings) -> AppSettings {
+    let sanitized = new_settings.sanitized();
 
-    {
+    let prev_persist = {
         let mut guard = state.settings.write().await;
+        let prev = guard.persist_to_registry;
         *guard = sanitized.clone();
-    }
+        prev
+    };
 
-    save_settings(&state.settings_path, &sanitized)?;
     apply_overlay_window_settings(app, &sanitized);
     sync_tray_checks(state, &sanitized);
     let _ = app.emit("settings-updated", &sanitized);
 
-    Ok(sanitized)
+    if sanitized.persist_to_registry {
+        if let Err(err) = save_settings(&sanitized) {
+            warn!("Failed to persist settings to registry: {err}");
+        }
+    } else if prev_persist {
+        if let Err(err) = clear_settings() {
+            warn!("Failed to clear registry settings: {err}");
+        }
+    }
+
+    sanitized
 }
 
 #[tauri::command]
@@ -172,7 +164,7 @@ async fn update_settings(
     state: State<'_, Arc<AppState>>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    apply_and_persist_settings(&app, &state, settings).await
+    Ok(apply_settings(&app, &state, settings).await)
 }
 
 #[tauri::command]
@@ -183,7 +175,7 @@ async fn set_locked(
 ) -> Result<AppSettings, String> {
     let mut current = state.settings.read().await.clone();
     current.locked = locked;
-    apply_and_persist_settings(&app, &state, current).await
+    Ok(apply_settings(&app, &state, current).await)
 }
 
 #[tauri::command]
@@ -209,7 +201,7 @@ async fn reset_overlay_position(
     current.window_height = Some(150);
     current.overlay_visible = true;
     current.locked = false;
-    let _ = apply_and_persist_settings(&app, &state, current).await?;
+    apply_settings(&app, &state, current).await;
     Ok(())
 }
 
@@ -482,28 +474,28 @@ fn setup_tray(app: &AppHandle, state: Arc<AppState>, initial: &AppSettings) -> t
                     tauri::async_runtime::spawn(async move {
                         let mut s = state_clone.settings.read().await.clone();
                         s.locked = !s.locked;
-                        let _ = apply_and_persist_settings(&app_clone, &state_clone, s).await;
+                        apply_settings(&app_clone, &state_clone, s).await;
                     });
                 }
                 "toggle_translation" => {
                     tauri::async_runtime::spawn(async move {
                         let mut s = state_clone.settings.read().await.clone();
                         s.show_translation = !s.show_translation;
-                        let _ = apply_and_persist_settings(&app_clone, &state_clone, s).await;
+                        apply_settings(&app_clone, &state_clone, s).await;
                     });
                 }
                 "toggle_track_info" => {
                     tauri::async_runtime::spawn(async move {
                         let mut s = state_clone.settings.read().await.clone();
                         s.show_track_info = !s.show_track_info;
-                        let _ = apply_and_persist_settings(&app_clone, &state_clone, s).await;
+                        apply_settings(&app_clone, &state_clone, s).await;
                     });
                 }
                 "toggle_overlay" => {
                     tauri::async_runtime::spawn(async move {
                         let mut s = state_clone.settings.read().await.clone();
                         s.overlay_visible = !s.overlay_visible;
-                        let _ = apply_and_persist_settings(&app_clone, &state_clone, s).await;
+                        apply_settings(&app_clone, &state_clone, s).await;
                     });
                 }
                 "open_settings" => {
@@ -521,7 +513,7 @@ fn setup_tray(app: &AppHandle, state: Arc<AppState>, initial: &AppSettings) -> t
                         s.window_y = None;
                         s.overlay_visible = true;
                         s.locked = false;
-                        let _ = apply_and_persist_settings(&app_clone, &state_clone, s).await;
+                        apply_settings(&app_clone, &state_clone, s).await;
                     });
                 }
                 "quit" => {
@@ -556,13 +548,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .setup(|app| {
-            let config_dir = app
-                .path()
-                .app_config_dir()
-                .unwrap_or_else(|_| std::env::temp_dir().join("float-lyrics"));
-
-            let settings_path = config_dir.join("settings.json");
-            let initial_settings = load_settings(&settings_path);
+            let initial_settings = load_settings();
 
             let (transport_tx, transport_rx) = mpsc::channel::<TransportEvent>(128);
             let (outbound_tx, _) = broadcast::channel::<ServerMessage>(64);
@@ -582,7 +568,6 @@ pub fn run() {
 
             let state = Arc::new(AppState {
                 settings: RwLock::new(initial_settings.clone()),
-                settings_path,
                 playback: RwLock::new(None),
                 lyrics: RwLock::new(LyricsPayload::idle()),
                 connection: RwLock::new(initial_conn),
@@ -717,7 +702,9 @@ pub fn run() {
                                 let mut s = state.settings.write().await;
                                 s.window_x = Some(x);
                                 s.window_y = Some(y);
-                                let _ = save_settings(&state.settings_path, &s);
+                                if s.persist_to_registry {
+                                    let _ = save_settings(&s);
+                                }
                             });
                         }
                     }
@@ -729,7 +716,9 @@ pub fn run() {
                                 let mut s = state.settings.write().await;
                                 s.window_width = Some(w);
                                 s.window_height = Some(h);
-                                let _ = save_settings(&state.settings_path, &s);
+                                if s.persist_to_registry {
+                                    let _ = save_settings(&s);
+                                }
                             });
                         }
                     }

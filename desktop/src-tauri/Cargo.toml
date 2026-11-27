@@ -31,6 +31,7 @@ local-ip-address = "0.6"
 mdns-sd = "0.22"
 qrcode = "0.14"
 amll-lyric = "0.3"
+winreg = "0.56"
 windows = { version = "0.62", features = [
     "Foundation",
     "Devices_Bluetooth",
