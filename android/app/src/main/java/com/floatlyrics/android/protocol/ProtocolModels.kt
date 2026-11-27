@@ -8,7 +8,7 @@ data class HelloMessage(
     val type: String = "hello",
     @SerialName("protocol_version") val protocolVersion: Int = 1,
     @SerialName("device_name") val deviceName: String,
-    @SerialName("app_version") val appVersion: String = "0.2.1",
+    @SerialName("app_version") val appVersion: String = "0.2.2",
 )
 
 @Serializable
