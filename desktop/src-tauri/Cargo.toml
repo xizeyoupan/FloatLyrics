@@ -1,6 +1,6 @@
 [package]
 name = "float-lyrics"
-version = "0.2.2"
+version = "0.2.3"
 description = "Cross-device floating lyrics overlay for Windows & Android"
 authors = ["FloatLyrics"]
 edition = "2021"
