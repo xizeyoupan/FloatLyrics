@@ -16,6 +16,126 @@ impl NeteaseProvider {
         Self { client }
     }
 
+    fn parse_song_candidate(song: &Value) -> Option<SearchCandidate> {
+        let id_num = song.get("id").and_then(|v| v.as_u64())?;
+        let song_title = song
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+
+        let artists = song
+            .get("ar")
+            .or_else(|| song.get("artists"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|a| a.get("name").and_then(|n| n.as_str()).map(|x| x.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let album = song
+            .pointer("/al/name")
+            .or_else(|| song.pointer("/album/name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+
+        let duration_ms = song
+            .get("dt")
+            .or_else(|| song.get("duration"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+
+        Some(SearchCandidate {
+            id: id_num.to_string(),
+            numeric_id: Some(id_num),
+            title: song_title,
+            artists,
+            album,
+            duration_ms,
+            source: SourceApp::Netease,
+        })
+    }
+
+    async fn search_by_album_impl(&self, album: &str) -> Result<Vec<SearchCandidate>, String> {
+        let query = album.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let resp: Value = self
+            .client
+            .post("https://music.163.com/api/cloudsearch/pc")
+            .header("Referer", "https://music.163.com/")
+            .header("Origin", "https://music.163.com")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+            .form(&[
+                ("s", query),
+                ("type", "10"),
+                ("limit", "3"),
+                ("offset", "0"),
+            ])
+            .send()
+            .await
+            .map_err(|e| format!("NetEase album search failed: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("NetEase album search parse failed: {e}"))?;
+
+        let albums = resp
+            .pointer("/result/albums")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        let mut candidates = Vec::new();
+        for al in albums.into_iter().take(2) {
+            let Some(album_id) = al.get("id").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            let album_url = format!("https://music.163.com/api/v1/album/{album_id}");
+            let Ok(res) = self
+                .client
+                .get(&album_url)
+                .header("Referer", "https://music.163.com/")
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+                .send()
+                .await
+            else {
+                continue;
+            };
+            let Ok(album_resp) = res.json::<Value>().await else {
+                continue;
+            };
+            let album_name = album_resp
+                .pointer("/album/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let songs = album_resp
+                .get("songs")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for song in songs {
+                if let Some(mut cand) = Self::parse_song_candidate(&song) {
+                    if cand.album.is_empty() {
+                        cand.album = album_name.clone();
+                    }
+                    candidates.push(cand);
+                }
+            }
+        }
+
+        debug!(
+            "NetEase album fallback found {} candidates for '{query}'",
+            candidates.len()
+        );
+        Ok(candidates)
+    }
+
     async fn search_impl(
         &self,
         title: &str,
@@ -73,51 +193,10 @@ impl NeteaseProvider {
             .cloned()
             .unwrap_or_default();
 
-        let mut candidates = Vec::with_capacity(songs.len());
-        for song in songs {
-            let Some(id_num) = song.get("id").and_then(|v| v.as_u64()) else {
-                continue;
-            };
-            let song_title = song
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-
-            let artists = song
-                .get("ar")
-                .or_else(|| song.get("artists"))
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|a| a.get("name").and_then(|n| n.as_str()).map(|x| x.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            let album = song
-                .pointer("/al/name")
-                .or_else(|| song.pointer("/album/name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-
-            let duration_ms = song
-                .get("dt")
-                .or_else(|| song.get("duration"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-
-            candidates.push(SearchCandidate {
-                id: id_num.to_string(),
-                numeric_id: Some(id_num),
-                title: song_title,
-                artists,
-                album,
-                duration_ms,
-                source: SourceApp::Netease,
-            });
-        }
+        let candidates: Vec<SearchCandidate> = songs
+            .iter()
+            .filter_map(Self::parse_song_candidate)
+            .collect();
 
         debug!("NetEase search found {} candidates for '{query}'", candidates.len());
         Ok(candidates)
@@ -230,6 +309,13 @@ impl LyricsProvider for NeteaseProvider {
         artist: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<SearchCandidate>, String>> + Send + 'a>> {
         Box::pin(self.search_impl(title, artist))
+    }
+
+    fn search_by_album<'a>(
+        &'a self,
+        album: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<SearchCandidate>, String>> + Send + 'a>> {
+        Box::pin(self.search_by_album_impl(album))
     }
 
     fn fetch_lyrics<'a>(

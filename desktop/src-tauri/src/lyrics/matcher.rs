@@ -10,6 +10,22 @@ fn paren_noise_regex() -> &'static Regex {
     })
 }
 
+fn instrumental_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)(instrumental|off\s*vocal|karaoke|伴奏|纯音乐|オルゴール|inst\.?\b|カラオケ)")
+            .expect("valid instrumental regex")
+    })
+}
+
+fn cover_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)(\bcover\b|翻唱|翻自)")
+            .expect("valid cover regex")
+    })
+}
+
 pub fn normalize_text(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.trim().chars() {
@@ -37,6 +53,77 @@ pub fn strip_noise(input: &str) -> String {
         .join(" ")
 }
 
+fn matching_close_bracket(open: char) -> Option<char> {
+    match open {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '（' => Some('）'),
+        '【' => Some('】'),
+        '《' => Some('》'),
+        '「' => Some('」'),
+        '『' => Some('』'),
+        _ => None,
+    }
+}
+
+/// Strips matched bracketed subtitles (including nested pairs such as
+/// `(ゲーム「School Days」EDテーマ)` or `(《日在校园》游戏片尾曲)`)
+/// while keeping original casing/characters intact for search queries.
+pub fn strip_search_title(input: &str) -> String {
+    let trimmed = input.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut stack: Vec<(char, usize)> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+
+    for (idx, &ch) in chars.iter().enumerate() {
+        if let Some(expected_close) = matching_close_bracket(ch) {
+            stack.push((expected_close, idx));
+        } else if let Some(pos) = stack.iter().rposition(|&(close, _)| close == ch) {
+            let (_, start) = stack[pos];
+            stack.truncate(pos);
+            if stack.is_empty() {
+                spans.push((start, idx));
+            }
+        }
+    }
+
+    if spans.is_empty() {
+        return trimmed.to_string();
+    }
+
+    let mut out = String::with_capacity(trimmed.len());
+    let mut span_idx = 0usize;
+    for (idx, &ch) in chars.iter().enumerate() {
+        while span_idx < spans.len() && idx > spans[span_idx].1 {
+            span_idx += 1;
+        }
+        if span_idx < spans.len() && idx >= spans[span_idx].0 && idx <= spans[span_idx].1 {
+            if idx == spans[span_idx].0 {
+                out.push(' ');
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+
+    let collapsed = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        trimmed.to_string()
+    } else {
+        collapsed
+    }
+}
+
+pub fn strip_all_brackets(input: &str) -> String {
+    let stripped = strip_search_title(input);
+    let normalized = normalize_text(&stripped);
+    if normalized.is_empty() {
+        normalize_text(input)
+    } else {
+        normalized
+    }
+}
+
 fn split_artists(input: &str) -> Vec<String> {
     normalize_text(input)
         .split(&['/', ',', '&', '、', ';'][..])
@@ -48,13 +135,16 @@ fn split_artists(input: &str) -> Vec<String> {
 pub fn score_candidate(
     query_title: &str,
     query_artist: &str,
+    query_album: &str,
     query_duration_ms: u64,
     candidate: &SearchCandidate,
 ) -> i64 {
     let q_title_exact = normalize_text(query_title);
     let q_title_clean = strip_noise(query_title);
+    let q_title_base = strip_all_brackets(query_title);
     let c_title_exact = normalize_text(&candidate.title);
     let c_title_clean = strip_noise(&candidate.title);
+    let c_title_base = strip_all_brackets(&candidate.title);
 
     if q_title_exact.is_empty() || c_title_exact.is_empty() {
         return i64::MIN / 2;
@@ -67,10 +157,37 @@ pub fn score_candidate(
         score += 120;
     } else if !q_title_clean.is_empty() && c_title_clean == q_title_clean {
         score += 95;
-    } else if c_title_clean.contains(&q_title_clean) || q_title_clean.contains(&c_title_clean) {
+    } else if !q_title_base.is_empty() && c_title_base == q_title_base {
+        score += 85;
+    } else if c_title_clean.contains(&q_title_clean)
+        || q_title_clean.contains(&c_title_clean)
+        || (!q_title_base.is_empty()
+            && !c_title_base.is_empty()
+            && (c_title_base.contains(&q_title_base) || q_title_base.contains(&c_title_base)))
+    {
         score += 65;
     } else {
         score -= 40;
+    }
+
+    // Penalize instrumental / music-box / cover versions unless requested in query
+    if !instrumental_regex().is_match(&q_title_exact)
+        && instrumental_regex().is_match(&c_title_exact)
+    {
+        score -= 70;
+    }
+    if !cover_regex().is_match(&q_title_exact) && cover_regex().is_match(&c_title_exact) {
+        score -= 45;
+    }
+
+    // Album match bonus (helps disambiguate localized artist names and album editions)
+    let q_album = strip_all_brackets(query_album);
+    let c_album = strip_all_brackets(&candidate.album);
+    let album_matched = !q_album.is_empty()
+        && !c_album.is_empty()
+        && (c_album == q_album || c_album.contains(&q_album) || q_album.contains(&c_album));
+    if album_matched {
+        score += 40;
     }
 
     // Artist overlap
@@ -93,8 +210,12 @@ pub fn score_candidate(
         }
         if matched_count > 0 {
             score += 50 + (matched_count as i64 - 1) * 10;
+        } else if album_matched {
+            // Allow localized artist spelling (e.g. 伊藤加奈子 vs いとうかなこ) when album matches
+            score -= 25;
         } else {
-            score -= 35;
+            // Strongly reject wrong-artist songs so fallback providers can find the real track
+            score -= 100;
         }
     }
 
@@ -117,23 +238,38 @@ pub fn score_candidate(
     score
 }
 
+pub fn rank_candidates<'a>(
+    query_title: &str,
+    query_artist: &str,
+    query_album: &str,
+    query_duration_ms: u64,
+    candidates: &'a [SearchCandidate],
+) -> Vec<&'a SearchCandidate> {
+    let mut scored: Vec<(i64, usize, &'a SearchCandidate)> = candidates
+        .iter()
+        .enumerate()
+        .map(|(idx, c)| {
+            (
+                score_candidate(query_title, query_artist, query_album, query_duration_ms, c),
+                idx,
+                c,
+            )
+        })
+        .filter(|(score, _, _)| *score >= 40)
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, _, cand)| cand).collect()
+}
+
 pub fn pick_best_candidate<'a>(
     query_title: &str,
     query_artist: &str,
     query_duration_ms: u64,
     candidates: &'a [SearchCandidate],
 ) -> Option<&'a SearchCandidate> {
-    candidates
-        .iter()
-        .map(|c| {
-            (
-                score_candidate(query_title, query_artist, query_duration_ms, c),
-                c,
-            )
-        })
-        .filter(|(score, _)| *score >= 40)
-        .max_by_key(|(score, _)| *score)
-        .map(|(_, cand)| cand)
+    rank_candidates(query_title, query_artist, "", query_duration_ms, candidates)
+        .into_iter()
+        .next()
 }
 
 #[cfg(test)]
@@ -177,5 +313,44 @@ mod tests {
     fn rejects_unrelated_candidates() {
         let wrong = cand("1", "Completely Different Song", &["Other"], 180_000);
         assert!(pick_best_candidate("晴天", "周杰伦", 269_000, &[wrong]).is_none());
+    }
+
+    #[test]
+    fn strips_japanese_game_subtitle_and_matches_original_over_music_box() {
+        let query = "二人のクリスマス (ゲーム「School Days」EDテーマ)";
+        assert_eq!(strip_search_title(query), "二人のクリスマス");
+
+        let vocal = cand("002zRKYe0gjh5l", "二人のクリスマス", &["rino"], 325_000);
+        let localized = cand(
+            "localized",
+            "二人のクリスマス (《日在校园》游戏片尾曲)",
+            &["rino"],
+            325_000,
+        );
+        let orgel = cand(
+            "orgel",
+            "二人のクリスマス (オルゴール Ver.)",
+            &["rino"],
+            322_000,
+        );
+        let other_artist = cand("other", "二人のクリスマス", &["momoko"], 192_000);
+
+        let candidates = [other_artist, orgel, vocal];
+        let picked = pick_best_candidate(query, "rino", 325_000, &candidates)
+            .expect("should match vocal version");
+        assert_eq!(picked.id, "002zRKYe0gjh5l");
+
+        let localized_candidates = [localized];
+        let picked_localized = pick_best_candidate(query, "rino", 0, &localized_candidates)
+            .expect("should match localized bracket subtitle");
+        assert_eq!(picked_localized.id, "localized");
+
+        // Wrong-artist songs (even with matching duration or base title) must be rejected
+        // so fallback providers can find the true artist's track.
+        let wrong_niho = cand("3463334436", "君と二人のクリスマス", &["Niho"], 324_840);
+        let wrong_momoko = cand("2131972076", "二人のクリスマス", &["momoko"], 192_160);
+        let wrong_candidates = [wrong_niho, wrong_momoko];
+        assert!(pick_best_candidate(query, "rino", 325_000, &wrong_candidates).is_none());
+        assert!(pick_best_candidate(query, "rino", 0, &wrong_candidates).is_none());
     }
 }

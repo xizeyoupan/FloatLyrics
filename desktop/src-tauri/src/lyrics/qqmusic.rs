@@ -91,18 +91,7 @@ impl QqMusicProvider {
         Ok(candidates)
     }
 
-    async fn search_impl(
-        &self,
-        title: &str,
-        artist: &str,
-    ) -> Result<Vec<SearchCandidate>, String> {
-        let primary_artist = Self::primary_artist(artist);
-        let query = if primary_artist.is_empty() {
-            title.trim().to_string()
-        } else {
-            format!("{} {}", title.trim(), primary_artist)
-        };
-
+    async fn search_musicu(&self, query: &str) -> Result<Vec<SearchCandidate>, String> {
         let payload = json!({
             "comm": {
                 "ct": "19",
@@ -185,10 +174,31 @@ impl QqMusicProvider {
             });
         }
 
+        debug!("QQ Music musicu found {} candidates for '{query}'", candidates.len());
+        Ok(candidates)
+    }
+
+    async fn search_impl(
+        &self,
+        title: &str,
+        artist: &str,
+    ) -> Result<Vec<SearchCandidate>, String> {
+        let trimmed_title = title.trim();
+        let primary_artist = Self::primary_artist(artist);
+        let query = if primary_artist.is_empty() {
+            trimmed_title.to_string()
+        } else {
+            format!("{trimmed_title} {primary_artist}")
+        };
+
+        let mut candidates = self.search_musicu(&query).await?;
+        if candidates.is_empty() && !primary_artist.is_empty() {
+            candidates = self.search_musicu(trimmed_title).await.unwrap_or_default();
+        }
         if candidates.is_empty() {
             candidates = self.search_smartbox(&query).await.unwrap_or_default();
             if candidates.is_empty() && !primary_artist.is_empty() {
-                candidates = self.search_smartbox(title.trim()).await.unwrap_or_default();
+                candidates = self.search_smartbox(trimmed_title).await.unwrap_or_default();
             }
         }
 

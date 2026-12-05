@@ -4,12 +4,12 @@ pub mod matcher;
 pub mod netease;
 pub mod qqmusic;
 
-use crate::lyrics::matcher::pick_best_candidate;
+use crate::lyrics::matcher::{rank_candidates, strip_search_title};
 use crate::lyrics::netease::NeteaseProvider;
 use crate::lyrics::qqmusic::QqMusicProvider;
 use crate::protocol::{PlaybackSnapshot, SourceApp};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -114,6 +114,12 @@ pub trait LyricsProvider: Send + Sync {
         title: &'a str,
         artist: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<SearchCandidate>, String>> + Send + 'a>>;
+    fn search_by_album<'a>(
+        &'a self,
+        _album: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<SearchCandidate>, String>> + Send + 'a>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
     fn fetch_lyrics<'a>(
         &'a self,
         candidate: &'a SearchCandidate,
@@ -202,47 +208,134 @@ impl LyricsService {
             _ => vec![self.qq.clone(), self.netease.clone()],
         };
 
+        let raw_title = snap.title.trim();
+        let base_title = strip_search_title(raw_title);
+        let raw_artist = snap.artist.trim();
+
+        let mut search_attempts: Vec<(String, String)> = Vec::new();
+        search_attempts.push((raw_title.to_string(), raw_artist.to_string()));
+        if !base_title.is_empty() && base_title != raw_title {
+            search_attempts.push((base_title.clone(), raw_artist.to_string()));
+        }
+        if !raw_artist.is_empty() {
+            let title_only = if !base_title.is_empty() {
+                base_title
+            } else {
+                raw_title.to_string()
+            };
+            search_attempts.push((title_only, String::new()));
+        }
+
         let mut last_error: Option<String> = None;
 
         for provider in providers {
-            match provider.search(&snap.title, &snap.artist).await {
-                Ok(candidates) => {
-                    if let Some(best) =
-                        pick_best_candidate(&snap.title, &snap.artist, snap.duration_ms, &candidates)
-                    {
-                        match provider.fetch_lyrics(best).await {
-                            Ok(raw) if !raw.lines.is_empty() => {
-                                let payload = LyricsPayload {
-                                    track_key: track_key.clone(),
-                                    matched_source: Some(provider.source()),
-                                    matched_title: Some(best.title.clone()),
-                                    matched_artist: Some(best.artists.join(" / ")),
-                                    lines: raw.lines,
-                                    has_translation: raw.has_translation,
-                                    is_word_by_word: raw.is_word_by_word,
-                                    status: LyricsStatus::Found,
-                                    error: None,
-                                };
-                                self.store_cache(track_key, payload.clone()).await;
-                                return payload;
+            let mut tried_ids = HashSet::new();
+
+            for (search_title, search_artist) in &search_attempts {
+                match provider.search(search_title, search_artist).await {
+                    Ok(candidates) => {
+                        let ranked = rank_candidates(
+                            &snap.title,
+                            &snap.artist,
+                            &snap.album,
+                            snap.duration_ms,
+                            &candidates,
+                        );
+                        for best in ranked.into_iter().take(3) {
+                            if !tried_ids.insert(best.id.clone()) {
+                                continue;
                             }
-                            Ok(_) => {
-                                info!(
-                                    "Provider {:?} returned empty timed lyrics for '{}'",
-                                    provider.source(),
-                                    best.title
-                                );
-                            }
-                            Err(err) => {
-                                warn!("Provider {:?} lyric fetch error: {err}", provider.source());
-                                last_error = Some(err);
+                            match provider.fetch_lyrics(best).await {
+                                Ok(raw) if !raw.lines.is_empty() => {
+                                    let payload = LyricsPayload {
+                                        track_key: track_key.clone(),
+                                        matched_source: Some(provider.source()),
+                                        matched_title: Some(best.title.clone()),
+                                        matched_artist: Some(best.artists.join(" / ")),
+                                        lines: raw.lines,
+                                        has_translation: raw.has_translation,
+                                        is_word_by_word: raw.is_word_by_word,
+                                        status: LyricsStatus::Found,
+                                        error: None,
+                                    };
+                                    self.store_cache(track_key, payload.clone()).await;
+                                    return payload;
+                                }
+                                Ok(_) => {
+                                    info!(
+                                        "Provider {:?} returned empty timed lyrics for '{}'",
+                                        provider.source(),
+                                        best.title
+                                    );
+                                }
+                                Err(err) => {
+                                    warn!(
+                                        "Provider {:?} lyric fetch error: {err}",
+                                        provider.source()
+                                    );
+                                    last_error = Some(err);
+                                }
                             }
                         }
                     }
+                    Err(err) => {
+                        warn!("Provider {:?} search error: {err}", provider.source());
+                        last_error = Some(err);
+                    }
                 }
-                Err(err) => {
-                    warn!("Provider {:?} search error: {err}", provider.source());
-                    last_error = Some(err);
+            }
+
+            if !snap.album.trim().is_empty() {
+                match provider.search_by_album(&snap.album).await {
+                    Ok(candidates) => {
+                        let ranked = rank_candidates(
+                            &snap.title,
+                            &snap.artist,
+                            &snap.album,
+                            snap.duration_ms,
+                            &candidates,
+                        );
+                        for best in ranked.into_iter().take(3) {
+                            if !tried_ids.insert(best.id.clone()) {
+                                continue;
+                            }
+                            match provider.fetch_lyrics(best).await {
+                                Ok(raw) if !raw.lines.is_empty() => {
+                                    let payload = LyricsPayload {
+                                        track_key: track_key.clone(),
+                                        matched_source: Some(provider.source()),
+                                        matched_title: Some(best.title.clone()),
+                                        matched_artist: Some(best.artists.join(" / ")),
+                                        lines: raw.lines,
+                                        has_translation: raw.has_translation,
+                                        is_word_by_word: raw.is_word_by_word,
+                                        status: LyricsStatus::Found,
+                                        error: None,
+                                    };
+                                    self.store_cache(track_key, payload.clone()).await;
+                                    return payload;
+                                }
+                                Ok(_) => {
+                                    info!(
+                                        "Provider {:?} album fallback returned empty timed lyrics for '{}'",
+                                        provider.source(),
+                                        best.title
+                                    );
+                                }
+                                Err(err) => {
+                                    warn!(
+                                        "Provider {:?} album fallback lyric fetch error: {err}",
+                                        provider.source()
+                                    );
+                                    last_error = Some(err);
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        warn!("Provider {:?} album search error: {err}", provider.source());
+                        last_error = Some(err);
+                    }
                 }
             }
         }
