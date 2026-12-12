@@ -95,6 +95,55 @@ class MediaSessionMonitor(private val context: Context) {
         return snap
     }
 
+    fun dispatchControl(action: String, positionMs: Long?): Boolean {
+        val controller = selectPrimaryController() ?: return false
+        return try {
+            val controls = controller.transportControls
+            when (action.lowercase()) {
+                "play_pause" -> {
+                    val state = controller.playbackState?.state
+                    val isPlaying =
+                        state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
+                    if (isPlaying) controls.pause() else controls.play()
+                    true
+                }
+                "play" -> {
+                    controls.play()
+                    true
+                }
+                "pause" -> {
+                    controls.pause()
+                    true
+                }
+                "next" -> {
+                    controls.skipToNext()
+                    true
+                }
+                "previous" -> {
+                    controls.skipToPrevious()
+                    true
+                }
+                "seek" -> {
+                    val target = positionMs ?: return false
+                    val duration = controller.metadata
+                        ?.getLong(MediaMetadata.METADATA_KEY_DURATION)
+                        ?.coerceAtLeast(0L)
+                        ?: 0L
+                    val clamped = if (duration > 0L) {
+                        target.coerceIn(0L, duration)
+                    } else {
+                        target.coerceAtLeast(0L)
+                    }
+                    controls.seekTo(clamped)
+                    true
+                }
+                else -> false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun syncControllers(controllers: List<MediaController>) {
         val supported = controllers.filter { it.packageName in SUPPORTED_PACKAGES }
         val activeTokens = supported.map { it.sessionToken }.toSet()

@@ -56,6 +56,17 @@ fn default_protocol_version() -> u32 {
     1
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlAction {
+    PlayPause,
+    Play,
+    Pause,
+    Next,
+    Previous,
+    Seek,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
@@ -64,6 +75,11 @@ pub enum ServerMessage {
         matched_source: Option<SourceApp>,
         has_lyrics: bool,
         has_translation: bool,
+    },
+    Control {
+        action: ControlAction,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        position_ms: Option<u64>,
     },
 }
 
@@ -228,5 +244,22 @@ mod tests {
         .unwrap();
         assert!(ack.contains(r#""type":"ack""#));
         assert!(ack.contains(r#""matched_source":"netease""#));
+
+        let seek = serde_json::to_string(&ServerMessage::Control {
+            action: ControlAction::Seek,
+            position_ms: Some(42_500),
+        })
+        .unwrap();
+        assert!(seek.contains(r#""type":"control""#));
+        assert!(seek.contains(r#""action":"seek""#));
+        assert!(seek.contains(r#""position_ms":42500"#));
+
+        let next = serde_json::to_string(&ServerMessage::Control {
+            action: ControlAction::Next,
+            position_ms: None,
+        })
+        .unwrap();
+        assert!(next.contains(r#""action":"next""#));
+        assert!(!next.contains("position_ms"));
     }
 }

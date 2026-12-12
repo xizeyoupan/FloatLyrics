@@ -78,7 +78,9 @@ html[data-theme="light"] {
   z-index: 10;
 }
 
-.overlay-root.is-unlocked:hover .toolbar {
+.overlay-root.is-unlocked:hover .toolbar,
+.overlay-root.is-unlocked:hover .playback-bar,
+.playback-bar.is-dragging {
   opacity: 1;
 }
 
@@ -197,4 +199,59 @@ html[data-theme="light"] {
   color: var(--accent-color, #38bdf8);
   pointer-events: none;
   white-space: pre-wrap;
+}
+
+.playback-bar {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  opacity: 0;
+  transition: opacity 150ms ease;
+  z-index: 10;
+  cursor: default;
+}
+
+.playback-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.tb-btn.ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  line-height: 0;
+}
+
+.progress-time {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--tb-fg);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
+  min-width: 32px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.progress-slider {
+  flex: 1;
+  min-width: 60px;
+  height: 4px;
+  margin: 0;
+  accent-color: var(--accent-color, #38bdf8);
+  cursor: pointer;
+}
+
+.progress-slider:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }

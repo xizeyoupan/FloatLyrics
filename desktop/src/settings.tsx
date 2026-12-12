@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AppSettings,
   ConnectionStatus,
+  ControlAction,
   InitialStatePayload,
   LyricsPayload,
   PlaybackStateEvent,
@@ -13,6 +14,7 @@ import type {
   ThemeMode,
 } from "./types";
 import "./settings.css";
+import { NextIcon, PauseIcon, PlayIcon, PrevIcon } from "./PlaybackIcons";
 
 const DEFAULT_SETTINGS: AppSettings = {
   ws_port: 27149,
@@ -86,10 +88,16 @@ function SettingsApp() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [connection, setConnection] = useState<ConnectionStatus>(DEFAULT_CONNECTION);
   const [playback, setPlayback] = useState<PlaybackStateEvent | null>(null);
+  const [playbackPosMs, setPlaybackPosMs] = useState<number>(0);
+  const [seekDraftMs, setSeekDraftMs] = useState<number | null>(null);
   const [lyrics, setLyrics] = useState<LyricsPayload>(EMPTY_LYRICS);
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const [selectedIp, setSelectedIp] = useState<string | null>(null);
   const [qrInfo, setQrInfo] = useState<QrConnectInfo | null>(null);
+
+  const playbackAnchorPerfRef = useRef<number>(performance.now());
+  const playbackAnchorPosRef = useRef<number>(0);
+  const seekDraftRef = useRef<number | null>(null);
 
   const [demoSource, setDemoSource] = useState<SourceApp>("qqmusic");
   const [demoTitle, setDemoTitle] = useState("晴天");
@@ -178,6 +186,57 @@ function SettingsApp() {
       cancelled = true;
     };
   }, [connection.local_ips, connection.listening_port, selectedIp]);
+
+  useEffect(() => {
+    if (!playback) {
+      playbackAnchorPosRef.current = 0;
+      playbackAnchorPerfRef.current = performance.now();
+      seekDraftRef.current = null;
+      setSeekDraftMs(null);
+      setPlaybackPosMs(0);
+      return;
+    }
+    playbackAnchorPosRef.current = playback.position_ms;
+    playbackAnchorPerfRef.current = performance.now();
+    if (seekDraftRef.current === null) {
+      setPlaybackPosMs(playback.position_ms);
+    }
+
+    if (!playback.is_playing) {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      if (seekDraftRef.current !== null) return;
+      const elapsed = (performance.now() - playbackAnchorPerfRef.current) * playback.playback_speed;
+      const nextPos = playbackAnchorPosRef.current + Math.max(0, elapsed);
+      const clamped =
+        playback.duration_ms > 0 ? Math.min(playback.duration_ms, nextPos) : nextPos;
+      setPlaybackPosMs(clamped);
+    }, 250);
+
+    return () => window.clearInterval(timer);
+  }, [playback]);
+
+  const sendControl = (action: ControlAction, positionMs?: number) => {
+    void invoke("control_playback", {
+      action,
+      positionMs: positionMs !== undefined ? Math.round(positionMs) : null,
+    }).catch((err) => {
+      console.error("Failed to send playback control:", err);
+    });
+  };
+
+  const commitSeek = () => {
+    const target = seekDraftRef.current;
+    if (target === null) return;
+    seekDraftRef.current = null;
+    setSeekDraftMs(null);
+    playbackAnchorPosRef.current = target;
+    playbackAnchorPerfRef.current = performance.now();
+    setPlaybackPosMs(target);
+    sendControl("seek", target);
+  };
 
   const updateSettings = async (patch: Partial<AppSettings>) => {
     const next = { ...settings, ...patch };
@@ -583,6 +642,65 @@ function SettingsApp() {
               匹配：{sourceLabel(lyrics.matched_source)}（{lyrics.status}，{lyrics.lines.length} 行
               {lyrics.is_word_by_word ? "，逐字" : "，逐行"}
               {lyrics.has_translation ? "，含翻译" : ""}）
+            </div>
+            <div className="settings-progress-row">
+              <span className="settings-time">
+                {formatDuration(seekDraftMs ?? playbackPosMs)}
+              </span>
+              <input
+                type="range"
+                className="settings-progress-slider"
+                min={0}
+                max={Math.max(1, playback.duration_ms)}
+                step={500}
+                disabled={playback.duration_ms <= 0}
+                value={Math.min(
+                  Math.max(1, playback.duration_ms),
+                  Math.max(0, Math.round(seekDraftMs ?? playbackPosMs))
+                )}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  seekDraftRef.current = v;
+                  setSeekDraftMs(v);
+                }}
+                onPointerUp={commitSeek}
+                onMouseUp={commitSeek}
+                onKeyUp={commitSeek}
+                onBlur={commitSeek}
+              />
+              <span className="settings-time">{formatDuration(playback.duration_ms)}</span>
+            </div>
+            <div className="settings-ctrl-row">
+              <button
+                className="btn-small settings-ctrl-btn"
+                onClick={() => sendControl("previous")}
+              >
+                <PrevIcon size={12} />
+                <span>上一首</span>
+              </button>
+              <button
+                className="btn-small settings-ctrl-btn"
+                onClick={() => sendControl("play_pause")}
+              >
+                {playback.is_playing ? (
+                  <>
+                    <PauseIcon size={12} />
+                    <span>暂停</span>
+                  </>
+                ) : (
+                  <>
+                    <PlayIcon size={12} />
+                    <span>播放</span>
+                  </>
+                )}
+              </button>
+              <button
+                className="btn-small settings-ctrl-btn"
+                onClick={() => sendControl("next")}
+              >
+                <NextIcon size={12} />
+                <span>下一首</span>
+              </button>
             </div>
           </div>
         ) : (

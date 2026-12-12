@@ -5,12 +5,14 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AppSettings,
+  ControlAction,
   InitialStatePayload,
   LyricLine,
   LyricsPayload,
   PlaybackStateEvent,
 } from "./types";
 import "./overlay.css";
+import { NextIcon, PauseIcon, PlayIcon, PrevIcon } from "./PlaybackIcons";
 
 const DEFAULT_SETTINGS: AppSettings = {
   ws_port: 27149,
@@ -58,6 +60,13 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(15, 23, 42, ${alpha.toFixed(3)})`;
 }
 
+function formatDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return `${min}:${sec.toString().padStart(2, "0")}`;
+}
+
 function findActiveLineIndex(lines: LyricLine[], posMs: number): number {
   if (lines.length === 0 || posMs < lines[0].time_ms) {
     return -1;
@@ -81,9 +90,12 @@ function OverlayApp() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [playback, setPlayback] = useState<PlaybackStateEvent | null>(null);
   const [lyrics, setLyrics] = useState<LyricsPayload>(EMPTY_LYRICS);
+  const [displayPosMs, setDisplayPosMs] = useState<number>(0);
   const [effectivePosMs, setEffectivePosMs] = useState<number>(0);
+  const [seekDraftMs, setSeekDraftMs] = useState<number | null>(null);
 
   const rawPosRef = useRef<number>(0);
+  const seekDraftRef = useRef<number | null>(null);
   const slewBudgetRef = useRef<number>(0);
   const lastFramePerfRef = useRef<number>(performance.now());
   const lastTrackSigRef = useRef<string>("");
@@ -116,7 +128,10 @@ function OverlayApp() {
       slewBudgetRef.current = 0;
       lastTrackSigRef.current = "";
       wasPlayingRef.current = false;
+      seekDraftRef.current = null;
+      setSeekDraftMs(null);
       setPlayback(null);
+      setDisplayPosMs(0);
       setEffectivePosMs(0);
       return;
     }
@@ -144,7 +159,14 @@ function OverlayApp() {
     wasPlayingRef.current = next.is_playing;
     lastFramePerfRef.current = performance.now();
     setPlayback(next);
-    setEffectivePosMs(rawPosRef.current + settingsRef.current.lyric_offset_ms);
+    if (seekDraftRef.current === null) {
+      const clamped =
+        next.duration_ms > 0
+          ? Math.min(next.duration_ms, Math.max(0, rawPosRef.current))
+          : Math.max(0, rawPosRef.current);
+      setDisplayPosMs(clamped);
+      setEffectivePosMs(rawPosRef.current + settingsRef.current.lyric_offset_ms);
+    }
   };
 
   useEffect(() => {
@@ -219,7 +241,13 @@ function OverlayApp() {
       }
 
       rawPosRef.current += step;
-      setEffectivePosMs(rawPosRef.current + settingsRef.current.lyric_offset_ms);
+      if (playback.duration_ms > 0 && rawPosRef.current > playback.duration_ms) {
+        rawPosRef.current = playback.duration_ms;
+      }
+      if (seekDraftRef.current === null) {
+        setDisplayPosMs(Math.max(0, rawPosRef.current));
+        setEffectivePosMs(rawPosRef.current + settingsRef.current.lyric_offset_ms);
+      }
       frameId = requestAnimationFrame(tick);
     };
     frameId = requestAnimationFrame(tick);
@@ -255,6 +283,35 @@ function OverlayApp() {
 
   const handleOpenSettings = () => {
     void invoke("open_settings_window");
+  };
+
+  const sendControl = (action: ControlAction, positionMs?: number) => {
+    void invoke("control_playback", {
+      action,
+      positionMs: positionMs !== undefined ? Math.round(positionMs) : null,
+    }).catch((err) => {
+      console.error("Failed to send playback control:", err);
+    });
+  };
+
+  const handleSeekInput = (val: number) => {
+    seekDraftRef.current = val;
+    setSeekDraftMs(val);
+    setDisplayPosMs(val);
+    setEffectivePosMs(val + settingsRef.current.lyric_offset_ms);
+  };
+
+  const commitSeek = () => {
+    const target = seekDraftRef.current;
+    if (target === null) return;
+    seekDraftRef.current = null;
+    setSeekDraftMs(null);
+    rawPosRef.current = target;
+    slewBudgetRef.current = 0;
+    lastFramePerfRef.current = performance.now();
+    setDisplayPosMs(target);
+    setEffectivePosMs(target + settingsRef.current.lyric_offset_ms);
+    sendControl("seek", target);
   };
 
   const renderContent = () => {
@@ -442,6 +499,64 @@ function OverlayApp() {
       )}
 
       <div className="lyric-stage">{renderContent()}</div>
+
+      {!settings.locked && playback && (
+        <div
+          className={`playback-bar ${seekDraftMs !== null ? "is-dragging" : ""}`}
+          data-no-drag="true"
+        >
+          <div className="playback-controls">
+            <button
+              className="tb-btn ctrl-btn"
+              title="上一首"
+              aria-label="上一首"
+              onClick={() => sendControl("previous")}
+            >
+              <PrevIcon size={12} />
+            </button>
+            <button
+              className="tb-btn ctrl-btn"
+              title={playback.is_playing ? "暂停" : "播放"}
+              aria-label={playback.is_playing ? "暂停" : "播放"}
+              onClick={() => sendControl("play_pause")}
+            >
+              {playback.is_playing ? <PauseIcon size={12} /> : <PlayIcon size={12} />}
+            </button>
+            <button
+              className="tb-btn ctrl-btn"
+              title="下一首"
+              aria-label="下一首"
+              onClick={() => sendControl("next")}
+            >
+              <NextIcon size={12} />
+            </button>
+          </div>
+          <span className="progress-time">
+            {formatDuration(seekDraftMs ?? displayPosMs)}
+          </span>
+          <input
+            type="range"
+            className="progress-slider"
+            min={0}
+            max={Math.max(1, playback.duration_ms)}
+            step={500}
+            disabled={playback.duration_ms <= 0}
+            value={Math.min(
+              Math.max(1, playback.duration_ms),
+              Math.max(0, Math.round(seekDraftMs ?? displayPosMs))
+            )}
+            onChange={(e) => handleSeekInput(Number(e.target.value))}
+            onPointerUp={commitSeek}
+            onMouseUp={commitSeek}
+            onKeyUp={commitSeek}
+            onBlur={commitSeek}
+            aria-label="播放进度"
+          />
+          <span className="progress-time">
+            {formatDuration(playback.duration_ms)}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

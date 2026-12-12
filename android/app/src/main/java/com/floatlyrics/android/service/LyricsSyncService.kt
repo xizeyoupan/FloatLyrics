@@ -241,6 +241,20 @@ class LyricsSyncService : Service() {
             }
         }
 
+        transportJobs += serviceScope.launch {
+            transport.incomingControls.collect { cmd ->
+                val handled = monitor.dispatchControl(cmd.action, cmd.positionMs)
+                if (handled) {
+                    delay(180L)
+                    val fresh = monitor.buildFreshSnapshot()
+                    if (fresh != null) {
+                        SyncStateRepository.updateSnapshot(fresh)
+                        sendSnapshot(fresh)
+                    }
+                }
+            }
+        }
+
         transport.connect(target, port)
     }
 

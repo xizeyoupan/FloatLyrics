@@ -44,4 +44,11 @@ data class ServerAckEnvelope(
     @SerialName("matched_source") val matchedSource: String? = null,
     @SerialName("has_lyrics") val hasLyrics: Boolean? = null,
     @SerialName("has_translation") val hasTranslation: Boolean? = null,
+    @SerialName("action") val action: String? = null,
+    @SerialName("position_ms") val positionMs: Long? = null,
+)
+
+data class ServerControlCommand(
+    val action: String,
+    val positionMs: Long? = null,
 )

@@ -138,6 +138,22 @@ floatlyrics://connect?host=<ipv4>&port=<port>
 }
 ```
 
+### 3. `control` — 桌面端反向控制播放
+
+Windows 桌面端向 Android 伴侣端下发媒体控制指令（Android 端通过 `MediaController.transportControls` 执行）：
+
+```json
+{
+  "type": "control",
+  "action": "seek",
+  "position_ms": 42500
+}
+```
+
+字段说明：
+- `action`: `"play_pause"` | `"play"` | `"pause"` | `"next"` | `"previous"` | `"seek"`
+- `position_ms`: 仅当 `action == "seek"` 时携带，目标跳转位置（毫秒）
+
 ---
 
 ## 时钟偏差与本地进度推算规则

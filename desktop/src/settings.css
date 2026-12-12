@@ -310,7 +310,47 @@ button {
   font-size: 13px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
+}
+
+.settings-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.settings-time {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  min-width: 34px;
+  text-align: center;
+}
+
+.settings-progress-slider {
+  flex: 1;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.settings-progress-slider:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.settings-ctrl-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  line-height: 1.2;
 }
 
 .muted {

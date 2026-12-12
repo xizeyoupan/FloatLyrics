@@ -1,5 +1,7 @@
 export type SourceApp = "qqmusic" | "netease" | "other";
 
+export type ControlAction = "play_pause" | "play" | "pause" | "next" | "previous" | "seek";
+
 export interface PlaybackStateEvent {
   source: SourceApp;
   package_name: string;

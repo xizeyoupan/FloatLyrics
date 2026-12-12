@@ -4,13 +4,17 @@ import android.os.Build
 import com.floatlyrics.android.protocol.HelloMessage
 import com.floatlyrics.android.protocol.PingMessage
 import com.floatlyrics.android.protocol.ServerAckEnvelope
+import com.floatlyrics.android.protocol.ServerControlCommand
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -46,6 +50,9 @@ class WebSocketTransportClient : TransportClient {
 
     private val _lastError = MutableStateFlow<String?>(null)
     override val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    private val _incomingControls = MutableSharedFlow<ServerControlCommand>(extraBufferCapacity = 16)
+    override val incomingControls: SharedFlow<ServerControlCommand> = _incomingControls.asSharedFlow()
 
     @Volatile
     private var activeSocket: WebSocket? = null
@@ -110,8 +117,19 @@ class WebSocketTransportClient : TransportClient {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 try {
                     val envelope = json.decodeFromString<ServerAckEnvelope>(text)
-                    if (envelope.type == "ack") {
-                        _lastAck.value = envelope
+                    when (envelope.type) {
+                        "ack" -> _lastAck.value = envelope
+                        "control" -> {
+                            val action = envelope.action?.trim()
+                            if (!action.isNullOrEmpty()) {
+                                _incomingControls.tryEmit(
+                                    ServerControlCommand(
+                                        action = action,
+                                        positionMs = envelope.positionMs,
+                                    ),
+                                )
+                            }
+                        }
                     }
                 } catch (_: Exception) {
                 }

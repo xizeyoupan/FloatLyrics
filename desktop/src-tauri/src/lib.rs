@@ -5,7 +5,7 @@ pub mod transport;
 
 use crate::lyrics::{LyricsPayload, LyricsService};
 use crate::protocol::{
-    ConnectionStatus, PlaybackSnapshot, PlaybackStateEvent, ServerMessage, SourceApp,
+    ConnectionStatus, ControlAction, PlaybackSnapshot, PlaybackStateEvent, ServerMessage, SourceApp,
 };
 use crate::settings::{clear_settings, load_settings, save_settings, AppSettings};
 use crate::transport::bt_server::{spawn_bt_supervisor, BtServerHandle, BT_SERVICE_UUID_STR};
@@ -247,6 +247,88 @@ async fn clear_playback(state: State<'_, Arc<AppState>>) -> Result<(), String> {
         .send(TransportEvent::Cleared)
         .await
         .map_err(|e| format!("failed to send cleared event: {e}"))
+}
+
+#[tauri::command]
+async fn control_playback(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    action: ControlAction,
+    position_ms: Option<u64>,
+) -> Result<(), String> {
+    let connected = state.connection.read().await.connected_clients > 0;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+
+    let clamped_pos = {
+        let playback_guard = state.playback.read().await;
+        match (action, position_ms) {
+            (ControlAction::Seek, Some(pos)) => {
+                let dur = playback_guard.as_ref().map(|p| p.duration_ms).unwrap_or(0);
+                Some(if dur > 0 { pos.min(dur) } else { pos })
+            }
+            _ => None,
+        }
+    };
+
+    if connected {
+        if let Some(outbound) = state.ws_outbound.read().await.as_ref() {
+            let _ = outbound.send(ServerMessage::Control {
+                action,
+                position_ms: clamped_pos,
+            });
+        }
+    }
+
+    // Apply optimistic seek immediately (and local play/pause in offline demo mode)
+    let updated_local = {
+        let mut playback_guard = state.playback.write().await;
+        if let Some(pb) = playback_guard.as_mut() {
+            match action {
+                ControlAction::Seek => {
+                    if let Some(pos) = clamped_pos {
+                        pb.position_ms = pos;
+                        pb.received_at_ms = now_ms;
+                        Some(pb.clone())
+                    } else {
+                        None
+                    }
+                }
+                ControlAction::PlayPause | ControlAction::Play | ControlAction::Pause
+                    if !connected =>
+                {
+                    if pb.is_playing && now_ms > pb.received_at_ms {
+                        let elapsed = ((now_ms - pb.received_at_ms) as f64
+                            * pb.playback_speed as f64) as u64;
+                        pb.position_ms = if pb.duration_ms > 0 {
+                            (pb.position_ms + elapsed).min(pb.duration_ms)
+                        } else {
+                            pb.position_ms + elapsed
+                        };
+                    }
+                    pb.is_playing = match action {
+                        ControlAction::PlayPause => !pb.is_playing,
+                        ControlAction::Play => true,
+                        ControlAction::Pause => false,
+                        _ => pb.is_playing,
+                    };
+                    pb.received_at_ms = now_ms;
+                    Some(pb.clone())
+                }
+                _ => None,
+            }
+        } else {
+            None
+        }
+    };
+
+    if let Some(ev) = updated_local {
+        let _ = app.emit("playback-updated", &ev);
+    }
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -734,6 +816,7 @@ pub fn run() {
             reset_overlay_position,
             simulate_playback,
             clear_playback,
+            control_playback,
             get_connection_status,
             get_connect_qr,
             restart_bt_server
