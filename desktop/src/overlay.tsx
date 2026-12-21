@@ -12,7 +12,14 @@ import type {
   PlaybackStateEvent,
 } from "./types";
 import "./overlay.css";
-import { NextIcon, PauseIcon, PlayIcon, PrevIcon } from "./PlaybackIcons";
+import {
+  NextIcon,
+  PauseIcon,
+  PlayIcon,
+  PrevIcon,
+  ReplayLineIcon,
+} from "./PlaybackIcons";
+import { VolumeControl } from "./VolumeControl";
 
 const DEFAULT_SETTINGS: AppSettings = {
   ws_port: 27149,
@@ -93,9 +100,21 @@ function OverlayApp() {
   const [displayPosMs, setDisplayPosMs] = useState<number>(0);
   const [effectivePosMs, setEffectivePosMs] = useState<number>(0);
   const [seekDraftMs, setSeekDraftMs] = useState<number | null>(null);
+  const [volumeInteracting, setVolumeInteracting] = useState<boolean>(false);
+  const [isResizing, setIsResizing] = useState<boolean>(false);
+  const [frameActive, setFrameActive] = useState<boolean>(false);
+  const [isCompactOverlay, setIsCompactOverlay] = useState<boolean>(
+    () => typeof window !== "undefined" && window.innerWidth <= 560
+  );
 
   const rawPosRef = useRef<number>(0);
   const seekDraftRef = useRef<number | null>(null);
+  const playbackRef = useRef<PlaybackStateEvent | null>(null);
+  const resizeTimerRef = useRef<number | null>(null);
+  const prevWinSizeRef = useRef<{ w: number; h: number }>({
+    w: typeof window !== "undefined" ? window.innerWidth : 0,
+    h: typeof window !== "undefined" ? window.innerHeight : 0,
+  });
   const slewBudgetRef = useRef<number>(0);
   const lastFramePerfRef = useRef<number>(performance.now());
   const lastTrackSigRef = useRef<string>("");
@@ -104,7 +123,71 @@ function OverlayApp() {
 
   useEffect(() => {
     settingsRef.current = settings;
+    if (settings.locked) {
+      setIsResizing(false);
+      setFrameActive(false);
+    }
   }, [settings]);
+
+  useEffect(() => {
+    const onResize = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      setIsCompactOverlay(w <= 560);
+
+      const prev = prevWinSizeRef.current;
+      if (w !== prev.w || h !== prev.h) {
+        prevWinSizeRef.current = { w, h };
+        if (!settingsRef.current.locked) {
+          setIsResizing(true);
+          if (resizeTimerRef.current !== null) {
+            window.clearTimeout(resizeTimerRef.current);
+          }
+          resizeTimerRef.current = window.setTimeout(() => {
+            resizeTimerRef.current = null;
+            setIsResizing(false);
+          }, 360);
+        }
+      }
+    };
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      if (resizeTimerRef.current !== null) {
+        window.clearTimeout(resizeTimerRef.current);
+        resizeTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const rootEl = document.documentElement;
+    const onMouseLeave = () => {
+      if (settingsRef.current.locked) return;
+      void invoke<boolean>("check_overlay_frame_active")
+        .then((active) => {
+          setFrameActive(active);
+        })
+        .catch(() => {
+          // ignore
+        });
+    };
+    const onMouseEnter = (e: MouseEvent) => {
+      if (settingsRef.current.locked) return;
+      if (e.buttons === 0) {
+        setFrameActive(false);
+        void invoke("clear_overlay_frame_active").catch(() => {
+          // ignore
+        });
+      }
+    };
+    rootEl.addEventListener("mouseleave", onMouseLeave);
+    rootEl.addEventListener("mouseenter", onMouseEnter);
+    return () => {
+      rootEl.removeEventListener("mouseleave", onMouseLeave);
+      rootEl.removeEventListener("mouseenter", onMouseEnter);
+    };
+  }, []);
 
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -123,6 +206,7 @@ function OverlayApp() {
   }, [settings.theme_mode]);
 
   const applyPlaybackSnapshot = (next: PlaybackStateEvent | null) => {
+    playbackRef.current = next;
     if (!next) {
       rawPosRef.current = 0;
       slewBudgetRef.current = 0;
@@ -130,6 +214,7 @@ function OverlayApp() {
       wasPlayingRef.current = false;
       seekDraftRef.current = null;
       setSeekDraftMs(null);
+      setVolumeInteracting(false);
       setPlayback(null);
       setDisplayPosMs(0);
       setEffectivePosMs(0);
@@ -196,16 +281,22 @@ function OverlayApp() {
       const u3 = await listen<AppSettings>("settings-updated", (event) => {
         settingsRef.current = event.payload;
         setSettings(event.payload);
-        setEffectivePosMs(rawPosRef.current + event.payload.lyric_offset_ms);
+        const basePos = seekDraftRef.current ?? rawPosRef.current;
+        setEffectivePosMs(basePos + event.payload.lyric_offset_ms);
+      });
+
+      const u4 = await listen<boolean>("overlay-frame-active", (event) => {
+        setFrameActive(Boolean(event.payload));
       });
 
       if (!mounted) {
         u1();
         u2();
         u3();
+        u4();
         return;
       }
-      unlisteners.push(u1, u2, u3);
+      unlisteners.push(u1, u2, u3, u4);
     };
 
     void setup();
@@ -216,9 +307,16 @@ function OverlayApp() {
     };
   }, []);
 
+  const isPlaybackPresent = playback !== null;
+  const isPlaying = playback?.is_playing ?? false;
+  const playbackSpeed = playback?.playback_speed ?? 1;
+  const playbackDurationMs = playback?.duration_ms ?? 0;
+
   useEffect(() => {
-    if (!playback || !playback.is_playing) {
-      setEffectivePosMs(rawPosRef.current + settings.lyric_offset_ms);
+    if (!isPlaybackPresent || !isPlaying) {
+      const basePos = seekDraftRef.current ?? rawPosRef.current;
+      setDisplayPosMs(basePos);
+      setEffectivePosMs(basePos + settings.lyric_offset_ms);
       return;
     }
 
@@ -229,7 +327,11 @@ function OverlayApp() {
       const dt = Math.min(100, Math.max(0, now - lastFramePerfRef.current));
       lastFramePerfRef.current = now;
 
-      const baseStep = dt * playback.playback_speed;
+      const curPb = playbackRef.current;
+      const speed = curPb?.playback_speed ?? playbackSpeed;
+      const durMs = curPb?.duration_ms ?? playbackDurationMs;
+
+      const baseStep = dt * speed;
       let step = baseStep;
       const budget = slewBudgetRef.current;
       if (Math.abs(budget) > 1 && baseStep > 0) {
@@ -241,8 +343,8 @@ function OverlayApp() {
       }
 
       rawPosRef.current += step;
-      if (playback.duration_ms > 0 && rawPosRef.current > playback.duration_ms) {
-        rawPosRef.current = playback.duration_ms;
+      if (durMs > 0 && rawPosRef.current > durMs) {
+        rawPosRef.current = durMs;
       }
       if (seekDraftRef.current === null) {
         setDisplayPosMs(Math.max(0, rawPosRef.current));
@@ -253,12 +355,31 @@ function OverlayApp() {
     frameId = requestAnimationFrame(tick);
 
     return () => cancelAnimationFrame(frameId);
-  }, [playback, settings.lyric_offset_ms]);
+  }, [isPlaybackPresent, isPlaying, playbackSpeed, playbackDurationMs, settings.lyric_offset_ms]);
 
   const activeIndex = useMemo(
     () => findActiveLineIndex(lyrics.lines, effectivePosMs),
     [lyrics.lines, effectivePosMs]
   );
+
+  const currentLyricLine = useMemo(() => {
+    if (lyrics.status !== "found" || lyrics.lines.length === 0) {
+      return null;
+    }
+    if (activeIndex >= 0 && activeIndex < lyrics.lines.length) {
+      return lyrics.lines[activeIndex];
+    }
+    return lyrics.lines[0];
+  }, [lyrics.status, lyrics.lines, activeIndex]);
+
+  const currentLineStartMs = useMemo(() => {
+    if (!currentLyricLine) return 0;
+    const raw = Math.max(0, currentLyricLine.time_ms - settings.lyric_offset_ms);
+    if (playback && playback.duration_ms > 0) {
+      return Math.min(playback.duration_ms, raw);
+    }
+    return raw;
+  }, [currentLyricLine, settings.lyric_offset_ms, playback]);
 
   const handleContainerMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (settings.locked || e.button !== 0) return;
@@ -285,10 +406,15 @@ function OverlayApp() {
     void invoke("open_settings_window");
   };
 
-  const sendControl = (action: ControlAction, positionMs?: number) => {
+  const sendControl = (
+    action: ControlAction,
+    options?: { positionMs?: number; volume?: number }
+  ) => {
     void invoke("control_playback", {
       action,
-      positionMs: positionMs !== undefined ? Math.round(positionMs) : null,
+      positionMs:
+        options?.positionMs !== undefined ? Math.round(options.positionMs) : null,
+      volume: options?.volume !== undefined ? Math.round(options.volume) : null,
     }).catch((err) => {
       console.error("Failed to send playback control:", err);
     });
@@ -311,8 +437,47 @@ function OverlayApp() {
     lastFramePerfRef.current = performance.now();
     setDisplayPosMs(target);
     setEffectivePosMs(target + settingsRef.current.lyric_offset_ms);
-    sendControl("seek", target);
+    sendControl("seek", { positionMs: target });
   };
+
+  const handlePlayFromCurrentLine = () => {
+    if (!playback || !currentLyricLine) return;
+    seekDraftRef.current = null;
+    setSeekDraftMs(null);
+    rawPosRef.current = currentLineStartMs;
+    slewBudgetRef.current = 0;
+    lastFramePerfRef.current = performance.now();
+    setDisplayPosMs(currentLineStartMs);
+    setEffectivePosMs(currentLineStartMs + settingsRef.current.lyric_offset_ms);
+    sendControl("seek_and_play", { positionMs: currentLineStartMs });
+  };
+
+  const hasVolume =
+    playback !== null && playback.max_volume != null && playback.max_volume > 0;
+  const maxVolume = playback?.max_volume && playback.max_volume > 0 ? playback.max_volume : 100;
+  const currentVolume = Math.min(
+    maxVolume,
+    Math.max(0, Math.round(playback?.volume ?? 0))
+  );
+
+  const handleVolumeChange = (nextVolume: number) => {
+    sendControl("set_volume", { volume: nextVolume });
+  };
+
+  useEffect(() => {
+    if (seekDraftMs === null) return;
+    const onRelease = () => commitSeek();
+    window.addEventListener("pointerup", onRelease);
+    window.addEventListener("mouseup", onRelease);
+    window.addEventListener("pointercancel", onRelease);
+    window.addEventListener("blur", onRelease);
+    return () => {
+      window.removeEventListener("pointerup", onRelease);
+      window.removeEventListener("mouseup", onRelease);
+      window.removeEventListener("pointercancel", onRelease);
+      window.removeEventListener("blur", onRelease);
+    };
+  }, [seekDraftMs !== null]);
 
   const renderContent = () => {
     if (!playback) {
@@ -417,18 +582,17 @@ function OverlayApp() {
     );
   };
 
-  const customBg =
-    settings.overlay_bg_opacity > 0.001
-      ? hexToRgba(settings.overlay_bg_color, settings.overlay_bg_opacity)
-      : "transparent";
-  const unlockedBg = hexToRgba(
+  const hasPersistentBg = settings.overlay_bg_opacity > 0.001;
+  const customBg = hexToRgba(
     settings.overlay_bg_color,
-    Math.max(0.28, settings.overlay_bg_opacity)
+    hasPersistentBg ? settings.overlay_bg_opacity : 0
   );
   const unlockedBgHover = hexToRgba(
     settings.overlay_bg_color,
     Math.min(0.94, Math.max(0.56, settings.overlay_bg_opacity + 0.18))
   );
+  const isInteracting =
+    seekDraftMs !== null || volumeInteracting || isResizing || frameActive;
 
   const rootStyle = {
     opacity: settings.opacity,
@@ -437,13 +601,14 @@ function OverlayApp() {
     "--lyric-color": settings.text_color,
     "--accent-color": settings.accent_color,
     "--custom-bg": customBg,
-    "--custom-unlocked-bg": unlockedBg,
     "--custom-unlocked-bg-hover": unlockedBgHover,
   } as React.CSSProperties;
 
   return (
     <div
-      className={`overlay-root ${settings.locked ? "is-locked" : "is-unlocked"}`}
+      className={`overlay-root ${settings.locked ? "is-locked" : "is-unlocked"} ${
+        !settings.locked && isInteracting ? "is-interacting" : ""
+      }`}
       style={rootStyle}
       onMouseDown={handleContainerMouseDown}
     >
@@ -502,7 +667,7 @@ function OverlayApp() {
 
       {!settings.locked && playback && (
         <div
-          className={`playback-bar ${seekDraftMs !== null ? "is-dragging" : ""}`}
+          className={`playback-bar ${isInteracting ? "is-dragging" : ""}`}
           data-no-drag="true"
         >
           <div className="playback-controls">
@@ -530,6 +695,19 @@ function OverlayApp() {
             >
               <NextIcon size={12} />
             </button>
+            <button
+              className="tb-btn ctrl-btn"
+              title={
+                currentLyricLine
+                  ? `从这句歌词开始播放 (${formatDuration(currentLineStartMs)})`
+                  : "暂无可定位的歌词"
+              }
+              aria-label="从这句歌词开始播放"
+              disabled={!currentLyricLine}
+              onClick={handlePlayFromCurrentLine}
+            >
+              <ReplayLineIcon size={12} />
+            </button>
           </div>
           <span className="progress-time">
             {formatDuration(seekDraftMs ?? displayPosMs)}
@@ -555,6 +733,16 @@ function OverlayApp() {
           <span className="progress-time">
             {formatDuration(playback.duration_ms)}
           </span>
+          {hasVolume && (
+            <VolumeControl
+              volume={currentVolume}
+              maxVolume={maxVolume}
+              variant="overlay"
+              compact={isCompactOverlay}
+              onChangeVolume={handleVolumeChange}
+              onInteractionChange={setVolumeInteracting}
+            />
+          )}
         </div>
       )}
     </div>

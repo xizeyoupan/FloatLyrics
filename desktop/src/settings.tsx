@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -7,6 +7,7 @@ import type {
   ConnectionStatus,
   ControlAction,
   InitialStatePayload,
+  LyricLine,
   LyricsPayload,
   PlaybackStateEvent,
   QrConnectInfo,
@@ -14,7 +15,14 @@ import type {
   ThemeMode,
 } from "./types";
 import "./settings.css";
-import { NextIcon, PauseIcon, PlayIcon, PrevIcon } from "./PlaybackIcons";
+import {
+  NextIcon,
+  PauseIcon,
+  PlayIcon,
+  PrevIcon,
+  ReplayLineIcon,
+} from "./PlaybackIcons";
+import { VolumeControl } from "./VolumeControl";
 
 const DEFAULT_SETTINGS: AppSettings = {
   ws_port: 27149,
@@ -71,6 +79,25 @@ function formatDuration(ms: number): string {
   return `${min}:${sec.toString().padStart(2, "0")}`;
 }
 
+function findActiveLineIndex(lines: LyricLine[], posMs: number): number {
+  if (lines.length === 0 || posMs < lines[0].time_ms) {
+    return -1;
+  }
+  let low = 0;
+  let high = lines.length - 1;
+  let result = 0;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (lines[mid].time_ms <= posMs) {
+      result = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return result;
+}
+
 function sourceLabel(source: SourceApp | null | undefined): string {
   switch (source) {
     case "qqmusic":
@@ -97,6 +124,7 @@ function SettingsApp() {
 
   const playbackAnchorPerfRef = useRef<number>(performance.now());
   const playbackAnchorPosRef = useRef<number>(0);
+  const playbackRef = useRef<PlaybackStateEvent | null>(null);
   const seekDraftRef = useRef<number | null>(null);
 
   const [demoSource, setDemoSource] = useState<SourceApp>("qqmusic");
@@ -188,6 +216,7 @@ function SettingsApp() {
   }, [connection.local_ips, connection.listening_port, selectedIp]);
 
   useEffect(() => {
+    playbackRef.current = playback;
     if (!playback) {
       playbackAnchorPosRef.current = 0;
       playbackAnchorPerfRef.current = performance.now();
@@ -201,27 +230,57 @@ function SettingsApp() {
     if (seekDraftRef.current === null) {
       setPlaybackPosMs(playback.position_ms);
     }
+  }, [playback]);
 
-    if (!playback.is_playing) {
+  const isPlaybackPresent = playback !== null;
+  const isPlaying = playback?.is_playing ?? false;
+
+  useEffect(() => {
+    if (!isPlaybackPresent || !isPlaying) {
       return;
     }
 
     const timer = window.setInterval(() => {
       if (seekDraftRef.current !== null) return;
-      const elapsed = (performance.now() - playbackAnchorPerfRef.current) * playback.playback_speed;
+      const cur = playbackRef.current;
+      if (!cur || !cur.is_playing) return;
+      const elapsed = (performance.now() - playbackAnchorPerfRef.current) * cur.playback_speed;
       const nextPos = playbackAnchorPosRef.current + Math.max(0, elapsed);
-      const clamped =
-        playback.duration_ms > 0 ? Math.min(playback.duration_ms, nextPos) : nextPos;
+      const clamped = cur.duration_ms > 0 ? Math.min(cur.duration_ms, nextPos) : nextPos;
       setPlaybackPosMs(clamped);
     }, 250);
 
     return () => window.clearInterval(timer);
-  }, [playback]);
+  }, [isPlaybackPresent, isPlaying]);
 
-  const sendControl = (action: ControlAction, positionMs?: number) => {
+  const effectivePosMs = (seekDraftMs ?? playbackPosMs) + settings.lyric_offset_ms;
+  const currentLyricLine = useMemo(() => {
+    if (lyrics.status !== "found" || lyrics.lines.length === 0) return null;
+    const idx = findActiveLineIndex(lyrics.lines, effectivePosMs);
+    if (idx >= 0 && idx < lyrics.lines.length) {
+      return lyrics.lines[idx];
+    }
+    return lyrics.lines[0];
+  }, [lyrics.status, lyrics.lines, effectivePosMs]);
+
+  const currentLineStartMs = useMemo(() => {
+    if (!currentLyricLine) return 0;
+    const raw = Math.max(0, currentLyricLine.time_ms - settings.lyric_offset_ms);
+    if (playback && playback.duration_ms > 0) {
+      return Math.min(playback.duration_ms, raw);
+    }
+    return raw;
+  }, [currentLyricLine, settings.lyric_offset_ms, playback]);
+
+  const sendControl = (
+    action: ControlAction,
+    options?: { positionMs?: number; volume?: number }
+  ) => {
     void invoke("control_playback", {
       action,
-      positionMs: positionMs !== undefined ? Math.round(positionMs) : null,
+      positionMs:
+        options?.positionMs !== undefined ? Math.round(options.positionMs) : null,
+      volume: options?.volume !== undefined ? Math.round(options.volume) : null,
     }).catch((err) => {
       console.error("Failed to send playback control:", err);
     });
@@ -235,8 +294,45 @@ function SettingsApp() {
     playbackAnchorPosRef.current = target;
     playbackAnchorPerfRef.current = performance.now();
     setPlaybackPosMs(target);
-    sendControl("seek", target);
+    sendControl("seek", { positionMs: target });
   };
+
+  const handlePlayFromCurrentLine = () => {
+    if (!playback || !currentLyricLine) return;
+    seekDraftRef.current = null;
+    setSeekDraftMs(null);
+    playbackAnchorPosRef.current = currentLineStartMs;
+    playbackAnchorPerfRef.current = performance.now();
+    setPlaybackPosMs(currentLineStartMs);
+    sendControl("seek_and_play", { positionMs: currentLineStartMs });
+  };
+
+  const hasVolume =
+    playback !== null && playback.max_volume != null && playback.max_volume > 0;
+  const maxVolume = playback?.max_volume && playback.max_volume > 0 ? playback.max_volume : 100;
+  const currentVolume = Math.min(
+    maxVolume,
+    Math.max(0, Math.round(playback?.volume ?? 0))
+  );
+
+  const handleVolumeChange = (nextVolume: number) => {
+    sendControl("set_volume", { volume: nextVolume });
+  };
+
+  useEffect(() => {
+    if (seekDraftMs === null) return;
+    const onRelease = () => commitSeek();
+    window.addEventListener("pointerup", onRelease);
+    window.addEventListener("mouseup", onRelease);
+    window.addEventListener("pointercancel", onRelease);
+    window.addEventListener("blur", onRelease);
+    return () => {
+      window.removeEventListener("pointerup", onRelease);
+      window.removeEventListener("mouseup", onRelease);
+      window.removeEventListener("pointercancel", onRelease);
+      window.removeEventListener("blur", onRelease);
+    };
+  }, [seekDraftMs !== null]);
 
   const updateSettings = async (patch: Partial<AppSettings>) => {
     const next = { ...settings, ...patch };
@@ -605,7 +701,7 @@ function SettingsApp() {
 
         <div className="slider-row">
           <div className="slider-head">
-            <span>调节悬浮窗背景不透明度（设为 0% 即完全透明）</span>
+            <span>常驻背景不透明度（0% 时仅鼠标悬停显示半透明背景）</span>
             <span>{Math.round(settings.overlay_bg_opacity * 100)}%</span>
           </div>
           <input
@@ -701,7 +797,30 @@ function SettingsApp() {
                 <NextIcon size={12} />
                 <span>下一首</span>
               </button>
+              <button
+                className="btn-small settings-ctrl-btn"
+                disabled={!currentLyricLine}
+                title={
+                  currentLyricLine
+                    ? `从当前句开始播放 (${formatDuration(currentLineStartMs)}): ${currentLyricLine.text}`
+                    : "暂无可定位的歌词"
+                }
+                onClick={handlePlayFromCurrentLine}
+              >
+                <ReplayLineIcon size={12} />
+                <span>从当前句播放</span>
+              </button>
             </div>
+            {hasVolume && (
+              <div className="settings-volume-row">
+                <VolumeControl
+                  volume={currentVolume}
+                  maxVolume={maxVolume}
+                  variant="settings"
+                  onChangeVolume={handleVolumeChange}
+                />
+              </div>
+            )}
           </div>
         ) : (
           <div className="muted" style={{ marginBottom: 12 }}>

@@ -23,6 +23,8 @@ data class PlaybackSnapshot(
     @SerialName("position_ms") val positionMs: Long,
     @SerialName("playback_speed") val playbackSpeed: Float,
     @SerialName("is_playing") val isPlaying: Boolean,
+    val volume: Int? = null,
+    @SerialName("max_volume") val maxVolume: Int? = null,
     @SerialName("sent_at_ms") val sentAtMs: Long,
 )
 
@@ -46,9 +48,11 @@ data class ServerAckEnvelope(
     @SerialName("has_translation") val hasTranslation: Boolean? = null,
     @SerialName("action") val action: String? = null,
     @SerialName("position_ms") val positionMs: Long? = null,
+    @SerialName("volume") val volume: Int? = null,
 )
 
 data class ServerControlCommand(
     val action: String,
     val positionMs: Long? = null,
+    val volume: Int? = null,
 )

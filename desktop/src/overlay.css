@@ -13,27 +13,33 @@ body,
 }
 
 :root {
-  --unlocked-bg: rgba(15, 23, 42, 0.28);
   --unlocked-bg-hover: rgba(15, 23, 42, 0.56);
-  --unlocked-border: rgba(255, 255, 255, 0.22);
-  --unlocked-border-hover: rgba(255, 255, 255, 0.42);
+  --unlocked-border-hover: rgba(255, 255, 255, 0.36);
   --tb-bg: rgba(15, 23, 42, 0.8);
   --tb-bg-hover: rgba(30, 41, 59, 0.95);
   --tb-fg: #f8fafc;
   --tb-border: rgba(255, 255, 255, 0.22);
   --tb-border-hover: rgba(255, 255, 255, 0.45);
+  --vol-rail: rgba(255, 255, 255, 0.24);
+  --vol-btn-hover: rgba(255, 255, 255, 0.14);
+  --vol-bubble-bg: rgba(15, 23, 42, 0.94);
+  --vol-bubble-fg: #f8fafc;
+  --vol-bubble-border: rgba(255, 255, 255, 0.2);
 }
 
 html[data-theme="light"] {
-  --unlocked-bg: rgba(248, 250, 252, 0.42);
   --unlocked-bg-hover: rgba(248, 250, 252, 0.72);
-  --unlocked-border: rgba(15, 23, 42, 0.2);
-  --unlocked-border-hover: rgba(15, 23, 42, 0.38);
+  --unlocked-border-hover: rgba(15, 23, 42, 0.34);
   --tb-bg: rgba(255, 255, 255, 0.88);
   --tb-bg-hover: rgba(241, 245, 249, 0.98);
   --tb-fg: #0f172a;
   --tb-border: rgba(15, 23, 42, 0.18);
   --tb-border-hover: rgba(15, 23, 42, 0.38);
+  --vol-rail: rgba(15, 23, 42, 0.2);
+  --vol-btn-hover: rgba(15, 23, 42, 0.1);
+  --vol-bubble-bg: rgba(255, 255, 255, 0.96);
+  --vol-bubble-fg: #0f172a;
+  --vol-bubble-border: rgba(15, 23, 42, 0.16);
 }
 
 .overlay-root {
@@ -45,43 +51,48 @@ html[data-theme="light"] {
   flex-direction: column;
   justify-content: center;
   align-items: center;
-  padding: 12px 20px;
+  padding: 14px 20px;
   border-radius: 14px;
-  transition: background-color 150ms ease, border-color 150ms ease;
+  transition: background-color 160ms ease, border-color 160ms ease;
 }
 
 .overlay-root.is-unlocked {
   cursor: move;
-  background: var(--custom-unlocked-bg, var(--unlocked-bg));
-  border: 1px dashed var(--unlocked-border);
+  background-color: var(--custom-bg, transparent);
+  border: 1px dashed transparent;
 }
 
-.overlay-root.is-unlocked:hover {
-  background: var(--custom-unlocked-bg-hover, var(--unlocked-bg-hover));
+.overlay-root.is-unlocked:hover,
+.overlay-root.is-unlocked.is-interacting {
+  background-color: var(--custom-unlocked-bg-hover, var(--unlocked-bg-hover));
   border-color: var(--unlocked-border-hover);
 }
 
 .overlay-root.is-locked {
-  background: var(--custom-bg, transparent);
+  background-color: var(--custom-bg, transparent);
   border: 1px solid transparent;
   pointer-events: none;
 }
 
 .toolbar {
   position: absolute;
-  top: 6px;
-  right: 8px;
+  top: 10px;
+  right: 12px;
   display: flex;
   gap: 5px;
   opacity: 0;
-  transition: opacity 150ms ease;
+  pointer-events: none;
+  transition: opacity 160ms ease;
   z-index: 10;
 }
 
 .overlay-root.is-unlocked:hover .toolbar,
+.overlay-root.is-unlocked.is-interacting .toolbar,
 .overlay-root.is-unlocked:hover .playback-bar,
+.overlay-root.is-unlocked.is-interacting .playback-bar,
 .playback-bar.is-dragging {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .tb-btn {
@@ -205,12 +216,13 @@ html[data-theme="light"] {
   position: absolute;
   left: 14px;
   right: 14px;
-  bottom: 6px;
+  bottom: 10px;
   display: flex;
   align-items: center;
   gap: 8px;
   opacity: 0;
-  transition: opacity 150ms ease;
+  pointer-events: none;
+  transition: opacity 160ms ease;
   z-index: 10;
   cursor: default;
 }
@@ -227,9 +239,14 @@ html[data-theme="light"] {
   align-items: center;
   justify-content: center;
   width: 24px;
-  height: 22px;
+  height: 24px;
   padding: 0;
   line-height: 0;
+}
+
+.tb-btn.ctrl-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .progress-time {
@@ -244,9 +261,10 @@ html[data-theme="light"] {
 
 .progress-slider {
   flex: 1;
-  min-width: 60px;
-  height: 4px;
+  min-width: 48px;
+  height: 20px;
   margin: 0;
+  background: transparent;
   accent-color: var(--accent-color, #38bdf8);
   cursor: pointer;
 }
@@ -254,4 +272,234 @@ html[data-theme="light"] {
 .progress-slider:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+/* Shared precision volume control (overlay) */
+.vol-pill-overlay {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 7px 0 3px;
+  box-sizing: border-box;
+  border-radius: 7px;
+  background: var(--tb-bg);
+  border: 1px solid var(--tb-border);
+  color: var(--tb-fg);
+  flex-shrink: 0;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.vol-pill-overlay:hover,
+.vol-pill-overlay:focus-within {
+  border-color: var(--tb-border-hover);
+}
+
+.vol-icon-btn,
+.vol-step-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--tb-fg);
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 110ms ease, opacity 110ms ease;
+}
+
+.vol-icon-btn {
+  width: 22px;
+  height: 20px;
+}
+
+.vol-step-btn {
+  width: 18px;
+  height: 18px;
+  opacity: 0.85;
+}
+
+.vol-icon-btn:hover,
+.vol-step-btn:hover:not(:disabled) {
+  background: var(--vol-btn-hover);
+  opacity: 1;
+}
+
+.vol-step-btn:active:not(:disabled),
+.vol-icon-btn:active {
+  transform: scale(0.92);
+}
+
+.vol-step-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.vol-slider {
+  position: relative;
+  width: 118px;
+  height: 22px;
+  margin: 0 4px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+  outline: none;
+  flex-shrink: 0;
+}
+
+@media (min-width: 740px) {
+  .vol-pill-overlay .vol-slider {
+    width: 136px;
+  }
+}
+
+.vol-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--vol-rail);
+  overflow: hidden;
+  transition: height 120ms ease;
+}
+
+.vol-slider:hover .vol-track,
+.vol-slider.is-dragging .vol-track,
+.vol-slider:focus-visible .vol-track {
+  height: 5px;
+}
+
+.vol-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-color, #38bdf8);
+  pointer-events: none;
+}
+
+.vol-thumb {
+  position: absolute;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid var(--accent-color, #38bdf8);
+  box-sizing: border-box;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  transition: transform 110ms ease, box-shadow 110ms ease;
+}
+
+.vol-slider:hover .vol-thumb,
+.vol-slider:focus-visible .vol-thumb {
+  transform: translate(-50%, -50%) scale(1.14);
+  box-shadow:
+    0 0 0 3px rgba(56, 189, 248, 0.24),
+    0 1px 5px rgba(0, 0, 0, 0.5);
+}
+
+.vol-slider.is-dragging .vol-thumb {
+  transform: translate(-50%, -50%) scale(1.22);
+  box-shadow:
+    0 0 0 4px rgba(56, 189, 248, 0.34),
+    0 2px 6px rgba(0, 0, 0, 0.55);
+}
+
+.vol-slider.is-fine .vol-thumb {
+  border-color: #fbbf24;
+  box-shadow:
+    0 0 0 4px rgba(251, 191, 36, 0.34),
+    0 2px 6px rgba(0, 0, 0, 0.55);
+}
+
+.vol-bubble {
+  position: absolute;
+  bottom: calc(100% + 5px);
+  transform: translateX(-50%);
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--vol-bubble-bg);
+  color: var(--vol-bubble-fg);
+  border: 1px solid var(--vol-bubble-border);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+  z-index: 25;
+}
+
+.vol-bubble.is-fine {
+  border-color: rgba(251, 191, 36, 0.65);
+}
+
+.vol-readout {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--tb-fg);
+  min-width: 30px;
+  text-align: right;
+  opacity: 0.92;
+  margin-left: 2px;
+  flex-shrink: 0;
+}
+
+/* Compact volume trigger & horizontal popover for narrow overlays (<= 560px) */
+.vol-compact-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.vol-compact-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.vol-compact-anchor.is-open .vol-compact-trigger {
+  border-color: var(--accent-color, #38bdf8);
+  background: var(--tb-bg-hover);
+}
+
+.vol-compact-pct {
+  min-width: 26px;
+  text-align: right;
+}
+
+.vol-popover-bridge {
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  padding-bottom: 6px;
+  z-index: 30;
+}
+
+.vol-popover-tray {
+  height: 28px;
+  padding: 0 8px 0 4px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+}
+
+.vol-popover-tray .vol-slider {
+  width: 116px;
+}
+
+@media (max-height: 105px) {
+  .vol-popover-tray .vol-bubble {
+    display: none;
+  }
 }

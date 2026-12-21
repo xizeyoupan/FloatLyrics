@@ -77,6 +77,8 @@ floatlyrics://connect?host=<ipv4>&port=<port>
   "position_ms": 42150,
   "playback_speed": 1.0,
   "is_playing": true,
+  "volume": 8,
+  "max_volume": 15,
   "sent_at_ms": 1732534800000
 }
 ```
@@ -91,6 +93,8 @@ floatlyrics://connect?host=<ipv4>&port=<port>
 - `position_ms`: 采样时刻的播放进度（毫秒）
 - `playback_speed`: 播放倍速（正常为 `1.0`）
 - `is_playing`: 是否正在播放
+- `volume`: 可选，当前媒体音量（整数，通常对应 `AudioManager.STREAM_MUSIC` 或远程会话当前音量）
+- `max_volume`: 可选，媒体最大音量（整数，与 `volume` 配合用于桌面端音量滑块）
 - `sent_at_ms`: 发送端时间戳（仅作调试/日志参考）
 
 ### 3. `cleared` — 媒体会话结束或清空
@@ -140,7 +144,7 @@ floatlyrics://connect?host=<ipv4>&port=<port>
 
 ### 3. `control` — 桌面端反向控制播放
 
-Windows 桌面端向 Android 伴侣端下发媒体控制指令（Android 端通过 `MediaController.transportControls` 执行）：
+Windows 桌面端向 Android 伴侣端下发媒体控制指令（Android 端通过 `MediaController.transportControls` 或 `AudioManager` 执行）：
 
 ```json
 {
@@ -151,8 +155,9 @@ Windows 桌面端向 Android 伴侣端下发媒体控制指令（Android 端通�
 ```
 
 字段说明：
-- `action`: `"play_pause"` | `"play"` | `"pause"` | `"next"` | `"previous"` | `"seek"`
-- `position_ms`: 仅当 `action == "seek"` 时携带，目标跳转位置（毫秒）
+- `action`: `"play_pause"` | `"play"` | `"pause"` | `"next"` | `"previous"` | `"seek"` | `"seek_and_play"` | `"set_volume"`
+- `position_ms`: 当 `action` 为 `"seek"` 或 `"seek_and_play"` 时携带，目标跳转位置（毫秒）
+- `volume`: 仅当 `action == "set_volume"` 时携带，目标媒体音量（范围 `0..=max_volume`）
 
 ---
 

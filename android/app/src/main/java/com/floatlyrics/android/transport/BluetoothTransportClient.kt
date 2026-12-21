@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,7 +54,10 @@ class BluetoothTransportClient(context: Context) : TransportClient {
     private val _lastError = MutableStateFlow<String?>(null)
     override val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
-    private val _incomingControls = MutableSharedFlow<ServerControlCommand>(extraBufferCapacity = 16)
+    private val _incomingControls = MutableSharedFlow<ServerControlCommand>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
     override val incomingControls: SharedFlow<ServerControlCommand> = _incomingControls.asSharedFlow()
 
     @Volatile
@@ -153,6 +157,7 @@ class BluetoothTransportClient(context: Context) : TransportClient {
                                         ServerControlCommand(
                                             action = action,
                                             positionMs = envelope.positionMs,
+                                            volume = envelope.volume,
                                         ),
                                     )
                                 }

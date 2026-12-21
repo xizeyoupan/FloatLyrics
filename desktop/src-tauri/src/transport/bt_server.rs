@@ -289,10 +289,17 @@ fn handle_bt_client(
                                 return;
                             }
                         }
-                        while let Ok(msg) = broadcast_rx.try_recv() {
-                            sent_any = true;
-                            if !write_ndjson_msg(&writer, &msg) {
-                                return;
+                        loop {
+                            match broadcast_rx.try_recv() {
+                                Ok(msg) => {
+                                    sent_any = true;
+                                    if !write_ndjson_msg(&writer, &msg) {
+                                        return;
+                                    }
+                                }
+                                Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                                Err(broadcast::error::TryRecvError::Closed) => return,
+                                Err(broadcast::error::TryRecvError::Empty) => break,
                             }
                         }
                         if !sent_any {

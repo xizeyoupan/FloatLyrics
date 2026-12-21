@@ -65,6 +65,8 @@ pub enum ControlAction {
     Next,
     Previous,
     Seek,
+    SeekAndPlay,
+    SetVolume,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -80,6 +82,8 @@ pub enum ServerMessage {
         action: ControlAction,
         #[serde(skip_serializing_if = "Option::is_none")]
         position_ms: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        volume: Option<u32>,
     },
 }
 
@@ -102,6 +106,10 @@ pub struct PlaybackSnapshot {
     pub playback_speed: f32,
     #[serde(default)]
     pub is_playing: bool,
+    #[serde(default)]
+    pub volume: Option<u32>,
+    #[serde(default)]
+    pub max_volume: Option<u32>,
     #[serde(default)]
     pub sent_at_ms: u64,
 }
@@ -141,6 +149,8 @@ pub struct PlaybackStateEvent {
     pub position_ms: u64,
     pub playback_speed: f32,
     pub is_playing: bool,
+    pub volume: Option<u32>,
+    pub max_volume: Option<u32>,
     pub received_at_ms: u64,
 }
 
@@ -165,6 +175,8 @@ impl From<PlaybackSnapshot> for PlaybackStateEvent {
                 1.0
             },
             is_playing: snap.is_playing,
+            volume: snap.volume,
+            max_volume: snap.max_volume,
             received_at_ms: now_ms,
         }
     }
@@ -211,6 +223,29 @@ mod tests {
                 assert_eq!(p.artist, "周杰伦");
                 assert_eq!(p.duration_ms, 269000);
                 assert!(p.is_playing);
+                assert_eq!(p.volume, None);
+                assert_eq!(p.max_volume, None);
+            }
+            _ => panic!("expected Playback variant"),
+        }
+
+        let raw_with_volume = r#"{
+            "type": "playback",
+            "source": "netease",
+            "title": "Lemon",
+            "artist": "米津玄師",
+            "duration_ms": 255000,
+            "position_ms": 12000,
+            "is_playing": false,
+            "volume": 9,
+            "max_volume": 15
+        }"#;
+        let msg_vol: ClientMessage =
+            serde_json::from_str(raw_with_volume).expect("valid playback JSON with volume");
+        match msg_vol {
+            ClientMessage::Playback(p) => {
+                assert_eq!(p.volume, Some(9));
+                assert_eq!(p.max_volume, Some(15));
             }
             _ => panic!("expected Playback variant"),
         }
@@ -248,18 +283,41 @@ mod tests {
         let seek = serde_json::to_string(&ServerMessage::Control {
             action: ControlAction::Seek,
             position_ms: Some(42_500),
+            volume: None,
         })
         .unwrap();
         assert!(seek.contains(r#""type":"control""#));
         assert!(seek.contains(r#""action":"seek""#));
         assert!(seek.contains(r#""position_ms":42500"#));
+        assert!(!seek.contains("volume"));
+
+        let seek_play = serde_json::to_string(&ServerMessage::Control {
+            action: ControlAction::SeekAndPlay,
+            position_ms: Some(15_000),
+            volume: None,
+        })
+        .unwrap();
+        assert!(seek_play.contains(r#""action":"seek_and_play""#));
+        assert!(seek_play.contains(r#""position_ms":15000"#));
+
+        let set_vol = serde_json::to_string(&ServerMessage::Control {
+            action: ControlAction::SetVolume,
+            position_ms: None,
+            volume: Some(10),
+        })
+        .unwrap();
+        assert!(set_vol.contains(r#""action":"set_volume""#));
+        assert!(set_vol.contains(r#""volume":10"#));
+        assert!(!set_vol.contains("position_ms"));
 
         let next = serde_json::to_string(&ServerMessage::Control {
             action: ControlAction::Next,
             position_ms: None,
+            volume: None,
         })
         .unwrap();
         assert!(next.contains(r#""action":"next""#));
         assert!(!next.contains("position_ms"));
+        assert!(!next.contains("volume"));
     }
 }

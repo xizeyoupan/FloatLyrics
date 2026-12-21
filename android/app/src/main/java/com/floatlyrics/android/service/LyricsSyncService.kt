@@ -144,6 +144,8 @@ class LyricsSyncService : Service() {
     private val transportJobs = mutableListOf<Job>()
 
     private var calibrationJob: Job? = null
+    private var delayedControlRefreshJob: Job? = null
+    private var lastNotificationSig: String? = null
     private var lastSentHadTrack = false
     private var currentMode = MODE_WS
 
@@ -243,13 +245,12 @@ class LyricsSyncService : Service() {
 
         transportJobs += serviceScope.launch {
             transport.incomingControls.collect { cmd ->
-                val handled = monitor.dispatchControl(cmd.action, cmd.positionMs)
-                if (handled) {
-                    delay(180L)
-                    val fresh = monitor.buildFreshSnapshot()
-                    if (fresh != null) {
-                        SyncStateRepository.updateSnapshot(fresh)
-                        sendSnapshot(fresh)
+                val handled = monitor.dispatchControl(cmd.action, cmd.positionMs, cmd.volume)
+                if (handled && !cmd.action.equals("set_volume", ignoreCase = true)) {
+                    delayedControlRefreshJob?.cancel()
+                    delayedControlRefreshJob = serviceScope.launch {
+                        delay(260L)
+                        monitor.buildFreshSnapshot()
                     }
                 }
             }
@@ -288,6 +289,9 @@ class LyricsSyncService : Service() {
 
     private fun stopSync() {
         calibrationJob?.cancel()
+        delayedControlRefreshJob?.cancel()
+        delayedControlRefreshJob = null
+        lastNotificationSig = null
         transportJobs.forEach { it.cancel() }
         transportJobs.clear()
         monitor.stop()
@@ -356,6 +360,9 @@ class LyricsSyncService : Service() {
     }
 
     private fun updateNotification(state: TransportState, snapshot: PlaybackSnapshot?) {
+        val sig = "$currentMode|${state.name}|${snapshot?.title.orEmpty()}|${snapshot?.artist.orEmpty()}"
+        if (sig == lastNotificationSig) return
+        lastNotificationSig = sig
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(NOTIFICATION_ID, buildNotification(state, snapshot))
     }

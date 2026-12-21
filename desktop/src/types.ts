@@ -1,6 +1,14 @@
 export type SourceApp = "qqmusic" | "netease" | "other";
 
-export type ControlAction = "play_pause" | "play" | "pause" | "next" | "previous" | "seek";
+export type ControlAction =
+  | "play_pause"
+  | "play"
+  | "pause"
+  | "next"
+  | "previous"
+  | "seek"
+  | "seek_and_play"
+  | "set_volume";
 
 export interface PlaybackStateEvent {
   source: SourceApp;
@@ -12,6 +20,8 @@ export interface PlaybackStateEvent {
   position_ms: number;
   playback_speed: number;
   is_playing: boolean;
+  volume?: number | null;
+  max_volume?: number | null;
   received_at_ms: number;
 }
 

@@ -16,8 +16,9 @@ use crate::transport::ws_server::start_ws_server;
 use crate::transport::TransportEvent;
 use serde::Serialize;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
@@ -50,6 +51,42 @@ pub struct TrayControls {
     pub overlay_item: CheckMenuItem<tauri::Wry>,
 }
 
+#[derive(Debug, Clone)]
+pub struct PendingSeekGuard {
+    pub track_key: String,
+    pub target_ms: u64,
+    pub prev_ms: u64,
+    pub expect_playing: bool,
+    pub expires_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingVolumeGuard {
+    pub target_volume: u32,
+    pub max_volume: u32,
+    pub expires_at: Instant,
+}
+
+impl PendingVolumeGuard {
+    pub fn reconcile(
+        slot: &mut Option<Self>,
+        incoming_volume: &mut Option<u32>,
+        incoming_max_volume: Option<u32>,
+        now: Instant,
+    ) {
+        if let Some(guard) = slot.as_ref() {
+            let incoming_max = incoming_max_volume.filter(|&m| m > 0);
+            if now >= guard.expires_at || incoming_max != Some(guard.max_volume) {
+                *slot = None;
+            } else if *incoming_volume == Some(guard.target_volume) {
+                *slot = None;
+            } else if incoming_volume.is_some() {
+                *incoming_volume = Some(guard.target_volume);
+            }
+        }
+    }
+}
+
 pub struct AppState {
     pub settings: RwLock<AppSettings>,
     pub playback: RwLock<Option<PlaybackStateEvent>>,
@@ -59,11 +96,136 @@ pub struct AppState {
     pub lyrics_service: Arc<LyricsService>,
     pub transport_tx: mpsc::Sender<TransportEvent>,
     pub ws_outbound: RwLock<Option<broadcast::Sender<ServerMessage>>>,
+    pub pending_seek: RwLock<Option<PendingSeekGuard>>,
+    pub pending_volume: RwLock<Option<PendingVolumeGuard>>,
     pub current_track_key: RwLock<String>,
     pub fetch_generation: AtomicU64,
     pub tray_controls: Mutex<Option<TrayControls>>,
     pub mdns_advertiser: Mutex<Option<MdnsAdvertiser>>,
     pub bt_server: Mutex<Option<BtServerHandle>>,
+    pub overlay_locked: AtomicBool,
+    pub overlay_frame_active: AtomicBool,
+    pub overlay_last_geom_ms: AtomicU64,
+    pub overlay_frame_gen: AtomicU64,
+    pub overlay_frame_monitor: Mutex<bool>,
+}
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(windows)]
+fn is_mouse_button_down() -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetAsyncKeyState(vkey: i32) -> i16;
+    }
+    const VK_LBUTTON: i32 = 0x01;
+    const VK_RBUTTON: i32 = 0x02;
+    unsafe { GetAsyncKeyState(VK_LBUTTON) < 0 || GetAsyncKeyState(VK_RBUTTON) < 0 }
+}
+
+#[cfg(not(windows))]
+fn is_mouse_button_down() -> bool {
+    false
+}
+
+fn is_cursor_in_overlay_outer_rect(overlay: &tauri::WebviewWindow, margin_px: f64) -> bool {
+    let Ok(cursor) = overlay.cursor_position() else {
+        return false;
+    };
+    let Ok(pos) = overlay.outer_position() else {
+        return false;
+    };
+    let Ok(size) = overlay.outer_size() else {
+        return false;
+    };
+    let left = pos.x as f64 - margin_px;
+    let top = pos.y as f64 - margin_px;
+    let right = pos.x as f64 + size.width as f64 + margin_px;
+    let bottom = pos.y as f64 + size.height as f64 + margin_px;
+    cursor.x >= left && cursor.x <= right && cursor.y >= top && cursor.y <= bottom
+}
+
+fn set_overlay_frame_active(app: &AppHandle, state: &AppState, active: bool) {
+    let prev = state.overlay_frame_active.swap(active, Ordering::SeqCst);
+    if prev != active {
+        let _ = app.emit_to("overlay", "overlay-frame-active", active);
+    }
+}
+
+fn activate_overlay_frame_monitor(app: &AppHandle, state: &Arc<AppState>, from_geometry: bool) {
+    if state.overlay_locked.load(Ordering::SeqCst) {
+        set_overlay_frame_active(app, state, false);
+        return;
+    }
+
+    if from_geometry {
+        state
+            .overlay_last_geom_ms
+            .store(now_epoch_ms(), Ordering::SeqCst);
+    }
+
+    let should_spawn = {
+        let Ok(mut running) = state.overlay_frame_monitor.lock() else {
+            return;
+        };
+        state.overlay_frame_gen.fetch_add(1, Ordering::SeqCst);
+        set_overlay_frame_active(app, state, true);
+        if *running {
+            false
+        } else {
+            *running = true;
+            true
+        }
+    };
+
+    if !should_spawn {
+        return;
+    }
+
+    let app_clone = app.clone();
+    let state_clone = state.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let observed_gen = state_clone.overlay_frame_gen.load(Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(45)).await;
+
+            let locked = state_clone.overlay_locked.load(Ordering::SeqCst);
+            let active = state_clone.overlay_frame_active.load(Ordering::SeqCst);
+
+            let (mouse_down, in_outer, recent_geom) = if locked || !active {
+                (false, false, false)
+            } else {
+                let mouse = is_mouse_button_down();
+                let inside = app_clone
+                    .get_webview_window("overlay")
+                    .map(|win| is_cursor_in_overlay_outer_rect(&win, 6.0))
+                    .unwrap_or(false);
+                let last_geom = state_clone.overlay_last_geom_ms.load(Ordering::SeqCst);
+                let recent = now_epoch_ms().saturating_sub(last_geom) < 240;
+                (mouse, inside, recent)
+            };
+
+            if !mouse_down && !in_outer && !recent_geom {
+                let Ok(mut running) = state_clone.overlay_frame_monitor.lock() else {
+                    break;
+                };
+                if !state_clone.overlay_locked.load(Ordering::SeqCst)
+                    && state_clone.overlay_frame_active.load(Ordering::SeqCst)
+                    && state_clone.overlay_frame_gen.load(Ordering::SeqCst) != observed_gen
+                {
+                    continue;
+                }
+                set_overlay_frame_active(&app_clone, &state_clone, false);
+                *running = false;
+                break;
+            }
+        }
+    });
 }
 
 fn collect_local_ipv4s() -> Vec<String> {
@@ -125,6 +287,12 @@ async fn apply_settings(app: &AppHandle, state: &AppState, new_settings: AppSett
         prev
     };
 
+    state
+        .overlay_locked
+        .store(sanitized.locked, Ordering::SeqCst);
+    if sanitized.locked {
+        set_overlay_frame_active(app, state, false);
+    }
     apply_overlay_window_settings(app, &sanitized);
     sync_tray_checks(state, &sanitized);
     let _ = app.emit("settings-updated", &sanitized);
@@ -179,6 +347,45 @@ async fn set_locked(
 }
 
 #[tauri::command]
+async fn check_overlay_frame_active(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    if state.overlay_locked.load(Ordering::SeqCst) {
+        set_overlay_frame_active(&app, &state, false);
+        return Ok(false);
+    }
+    let mouse_down = is_mouse_button_down();
+    let in_outer = app
+        .get_webview_window("overlay")
+        .map(|win| is_cursor_in_overlay_outer_rect(&win, 6.0))
+        .unwrap_or(false);
+    let recent_geom =
+        now_epoch_ms().saturating_sub(state.overlay_last_geom_ms.load(Ordering::SeqCst)) < 240;
+
+    if mouse_down || in_outer || recent_geom {
+        activate_overlay_frame_monitor(&app, state.inner(), false);
+        Ok(true)
+    } else {
+        set_overlay_frame_active(&app, &state, false);
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+async fn clear_overlay_frame_active(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let recent_geom =
+        now_epoch_ms().saturating_sub(state.overlay_last_geom_ms.load(Ordering::SeqCst)) < 240;
+    if !is_mouse_button_down() && !recent_geom {
+        set_overlay_frame_active(&app, &state, false);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn open_settings_window(app: AppHandle) -> Result<(), String> {
     show_settings_window(&app);
     Ok(())
@@ -230,6 +437,8 @@ async fn simulate_playback(
         position_ms: 0,
         playback_speed: 1.0,
         is_playing: true,
+        volume: Some(60),
+        max_volume: Some(100),
         sent_at_ms: 0,
     };
 
@@ -249,12 +458,26 @@ async fn clear_playback(state: State<'_, Arc<AppState>>) -> Result<(), String> {
         .map_err(|e| format!("failed to send cleared event: {e}"))
 }
 
+fn advance_optimistic_position(pb: &mut PlaybackStateEvent, now_ms: u64) {
+    if pb.is_playing && now_ms > pb.received_at_ms {
+        let elapsed =
+            ((now_ms - pb.received_at_ms) as f64 * pb.playback_speed as f64) as u64;
+        pb.position_ms = if pb.duration_ms > 0 {
+            (pb.position_ms + elapsed).min(pb.duration_ms)
+        } else {
+            pb.position_ms + elapsed
+        };
+        pb.received_at_ms = now_ms;
+    }
+}
+
 #[tauri::command]
 async fn control_playback(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     action: ControlAction,
     position_ms: Option<u64>,
+    volume: Option<u32>,
 ) -> Result<(), String> {
     let connected = state.connection.read().await.connected_clients > 0;
     let now_ms = std::time::SystemTime::now()
@@ -262,27 +485,77 @@ async fn control_playback(
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
 
-    let clamped_pos = {
+    let (clamped_pos, clamped_vol, effective_max_vol, prev_pos_ms) = {
         let playback_guard = state.playback.read().await;
-        match (action, position_ms) {
-            (ControlAction::Seek, Some(pos)) => {
+        let prev_pos = playback_guard
+            .as_ref()
+            .map(|p| {
+                let mut tmp = p.clone();
+                advance_optimistic_position(&mut tmp, now_ms);
+                tmp.position_ms
+            })
+            .unwrap_or(0);
+        let pos_opt = match (action, position_ms) {
+            (ControlAction::Seek | ControlAction::SeekAndPlay, Some(pos)) => {
                 let dur = playback_guard.as_ref().map(|p| p.duration_ms).unwrap_or(0);
                 Some(if dur > 0 { pos.min(dur) } else { pos })
             }
             _ => None,
-        }
+        };
+        let max_vol = playback_guard
+            .as_ref()
+            .and_then(|p| p.max_volume)
+            .filter(|&m| m > 0)
+            .unwrap_or(100);
+        let vol_opt = match (action, volume) {
+            (ControlAction::SetVolume, Some(vol)) => Some(vol.min(max_vol)),
+            _ => None,
+        };
+        (pos_opt, vol_opt, max_vol, prev_pos)
     };
+
+    if matches!(action, ControlAction::Seek | ControlAction::SeekAndPlay) {
+        if let Some(pos) = clamped_pos {
+            let track_key = state.current_track_key.read().await.clone();
+            if !track_key.is_empty() {
+                let mut guard_slot = state.pending_seek.write().await;
+                let preserved_prev = guard_slot
+                    .as_ref()
+                    .filter(|g| g.track_key == track_key && Instant::now() < g.expires_at)
+                    .map(|g| g.prev_ms)
+                    .unwrap_or(prev_pos_ms);
+                *guard_slot = Some(PendingSeekGuard {
+                    track_key,
+                    target_ms: pos,
+                    prev_ms: preserved_prev,
+                    expect_playing: matches!(action, ControlAction::SeekAndPlay),
+                    expires_at: Instant::now() + Duration::from_millis(1200),
+                });
+            }
+        }
+    } else if matches!(action, ControlAction::Next | ControlAction::Previous) {
+        *state.pending_seek.write().await = None;
+    } else if matches!(action, ControlAction::SetVolume) {
+        if let Some(vol) = clamped_vol {
+            *state.pending_volume.write().await = Some(PendingVolumeGuard {
+                target_volume: vol,
+                max_volume: effective_max_vol,
+                expires_at: Instant::now() + Duration::from_millis(900),
+            });
+        }
+    }
 
     if connected {
         if let Some(outbound) = state.ws_outbound.read().await.as_ref() {
             let _ = outbound.send(ServerMessage::Control {
                 action,
                 position_ms: clamped_pos,
+                volume: clamped_vol,
             });
         }
     }
 
-    // Apply optimistic seek immediately (and local play/pause in offline demo mode)
+    // Apply optimistic seek / seek_and_play / volume immediately (and local play/pause in offline demo mode)
     let updated_local = {
         let mut playback_guard = state.playback.write().await;
         if let Some(pb) = playback_guard.as_mut() {
@@ -296,18 +569,32 @@ async fn control_playback(
                         None
                     }
                 }
+                ControlAction::SeekAndPlay => {
+                    if let Some(pos) = clamped_pos {
+                        pb.position_ms = pos;
+                        pb.is_playing = true;
+                        pb.received_at_ms = now_ms;
+                        Some(pb.clone())
+                    } else {
+                        None
+                    }
+                }
+                ControlAction::SetVolume => {
+                    if let Some(vol) = clamped_vol {
+                        advance_optimistic_position(pb, now_ms);
+                        pb.volume = Some(vol);
+                        if pb.max_volume.unwrap_or(0) == 0 {
+                            pb.max_volume = Some(100);
+                        }
+                        Some(pb.clone())
+                    } else {
+                        None
+                    }
+                }
                 ControlAction::PlayPause | ControlAction::Play | ControlAction::Pause
                     if !connected =>
                 {
-                    if pb.is_playing && now_ms > pb.received_at_ms {
-                        let elapsed = ((now_ms - pb.received_at_ms) as f64
-                            * pb.playback_speed as f64) as u64;
-                        pb.position_ms = if pb.duration_ms > 0 {
-                            (pb.position_ms + elapsed).min(pb.duration_ms)
-                        } else {
-                            pb.position_ms + elapsed
-                        };
-                    }
+                    advance_optimistic_position(pb, now_ms);
                     pb.is_playing = match action {
                         ControlAction::PlayPause => !pb.is_playing,
                         ControlAction::Play => true,
@@ -417,6 +704,8 @@ async fn run_transport_loop(
             }
             TransportEvent::Cleared => {
                 state.fetch_generation.fetch_add(1, Ordering::SeqCst);
+                *state.pending_seek.write().await = None;
+                *state.pending_volume.write().await = None;
                 *state.current_track_key.write().await = String::new();
                 *state.playback.write().await = None;
                 let idle = LyricsPayload::idle();
@@ -426,7 +715,46 @@ async fn run_transport_loop(
             }
             TransportEvent::Playback(snapshot) => {
                 let track_key = snapshot.track_key();
-                let event_payload = PlaybackStateEvent::from(snapshot.clone());
+                let mut event_payload = PlaybackStateEvent::from(snapshot.clone());
+
+                {
+                    let mut guard_opt = state.pending_seek.write().await;
+                    if let Some(guard) = guard_opt.as_ref() {
+                        if Instant::now() >= guard.expires_at || guard.track_key != track_key {
+                            *guard_opt = None;
+                        } else {
+                            let near_target =
+                                event_payload.position_ms.abs_diff(guard.target_ms) <= 1500;
+                            let near_prev =
+                                event_payload.position_ms.abs_diff(guard.prev_ms) <= 1500;
+                            if near_target {
+                                if guard.expect_playing && !event_payload.is_playing {
+                                    event_payload.is_playing = true;
+                                } else {
+                                    *guard_opt = None;
+                                }
+                            } else if near_prev {
+                                event_payload.position_ms = guard.target_ms;
+                                if guard.expect_playing {
+                                    event_payload.is_playing = true;
+                                }
+                            } else {
+                                *guard_opt = None;
+                            }
+                        }
+                    }
+                }
+
+                {
+                    let mut vol_guard_opt = state.pending_volume.write().await;
+                    PendingVolumeGuard::reconcile(
+                        &mut vol_guard_opt,
+                        &mut event_payload.volume,
+                        event_payload.max_volume,
+                        Instant::now(),
+                    );
+                }
+
                 *state.playback.write().await = Some(event_payload.clone());
                 let _ = app.emit("playback-updated", &event_payload);
 
@@ -633,7 +961,7 @@ pub fn run() {
             let initial_settings = load_settings();
 
             let (transport_tx, transport_rx) = mpsc::channel::<TransportEvent>(128);
-            let (outbound_tx, _) = broadcast::channel::<ServerMessage>(64);
+            let (outbound_tx, _) = broadcast::channel::<ServerMessage>(128);
 
             let initial_conn = ConnectionStatus {
                 listening_port: initial_settings.ws_port,
@@ -657,11 +985,18 @@ pub fn run() {
                 lyrics_service: Arc::new(LyricsService::new()),
                 transport_tx: transport_tx.clone(),
                 ws_outbound: RwLock::new(Some(outbound_tx.clone())),
+                pending_seek: RwLock::new(None),
+                pending_volume: RwLock::new(None),
                 current_track_key: RwLock::new(String::new()),
                 fetch_generation: AtomicU64::new(0),
                 tray_controls: Mutex::new(None),
                 mdns_advertiser: Mutex::new(None),
                 bt_server: Mutex::new(None),
+                overlay_locked: AtomicBool::new(initial_settings.locked),
+                overlay_frame_active: AtomicBool::new(false),
+                overlay_last_geom_ms: AtomicU64::new(0),
+                overlay_frame_gen: AtomicU64::new(0),
+                overlay_frame_monitor: Mutex::new(false),
             });
 
             app.manage(state.clone());
@@ -774,9 +1109,13 @@ pub fn run() {
                     let _ = window.hide();
                 }
             } else if label == "overlay" {
+                let app_handle = window.app_handle().clone();
                 let state = window.app_handle().state::<Arc<AppState>>().inner().clone();
                 match event {
                     WindowEvent::Moved(pos) => {
+                        if is_mouse_button_down() {
+                            activate_overlay_frame_monitor(&app_handle, &state, true);
+                        }
                         let x = pos.x;
                         let y = pos.y;
                         if x > -10_000 && y > -10_000 {
@@ -791,6 +1130,9 @@ pub fn run() {
                         }
                     }
                     WindowEvent::Resized(size) => {
+                        if is_mouse_button_down() {
+                            activate_overlay_frame_monitor(&app_handle, &state, true);
+                        }
                         let w = size.width;
                         let h = size.height;
                         if w >= 320 && h >= 80 {
@@ -812,6 +1154,8 @@ pub fn run() {
             get_initial_state,
             update_settings,
             set_locked,
+            check_overlay_frame_active,
+            clear_overlay_frame_active,
             open_settings_window,
             reset_overlay_position,
             simulate_playback,
@@ -823,4 +1167,63 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running FloatLyrics");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_volume_guard_suppresses_stale_snapshots_until_confirmed_or_expired() {
+        let base = Instant::now();
+        let mut slot = Some(PendingVolumeGuard {
+            target_volume: 12,
+            max_volume: 150,
+            expires_at: base + Duration::from_millis(900),
+        });
+
+        // Stale snapshot from before set_volume arrives -> overridden to target_volume
+        let mut stale_vol = Some(30);
+        PendingVolumeGuard::reconcile(&mut slot, &mut stale_vol, Some(150), base + Duration::from_millis(80));
+        assert_eq!(stale_vol, Some(12));
+        assert!(slot.is_some());
+
+        // Matching confirmation arrives -> guard clears immediately
+        let mut confirmed_vol = Some(12);
+        PendingVolumeGuard::reconcile(&mut slot, &mut confirmed_vol, Some(150), base + Duration::from_millis(120));
+        assert_eq!(confirmed_vol, Some(12));
+        assert!(slot.is_none());
+
+        // Subsequent phone hardware volume change passes through unimpeded
+        let mut phone_vol = Some(15);
+        PendingVolumeGuard::reconcile(&mut slot, &mut phone_vol, Some(150), base + Duration::from_millis(160));
+        assert_eq!(phone_vol, Some(15));
+    }
+
+    #[test]
+    fn pending_volume_guard_clears_on_expiry_or_max_volume_change() {
+        let base = Instant::now();
+        let mut slot = Some(PendingVolumeGuard {
+            target_volume: 140,
+            max_volume: 150,
+            expires_at: base + Duration::from_millis(900),
+        });
+
+        // After expiry (e.g. Safe Media Volume cap), real Android volume is accepted
+        let mut capped_vol = Some(105);
+        PendingVolumeGuard::reconcile(&mut slot, &mut capped_vol, Some(150), base + Duration::from_millis(950));
+        assert_eq!(capped_vol, Some(105));
+        assert!(slot.is_none());
+
+        // Switching audio device with different max_volume clears guard immediately
+        let mut slot2 = Some(PendingVolumeGuard {
+            target_volume: 12,
+            max_volume: 150,
+            expires_at: base + Duration::from_millis(900),
+        });
+        let mut bt_vol = Some(6);
+        PendingVolumeGuard::reconcile(&mut slot2, &mut bt_vol, Some(15), base + Duration::from_millis(50));
+        assert_eq!(bt_vol, Some(6));
+        assert!(slot2.is_none());
+    }
 }
